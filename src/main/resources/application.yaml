@@ -1,0 +1,19 @@
+spring:
+  application:
+    name: qast
+
+  ai:
+    bedrock:
+      aws:
+        region: ap-south-1
+
+      converse:
+        chat:
+          model: apac.amazon.nova-lite-v1:0
+          temperature: 0.2
+          max-tokens: 500
+
+
+logging:
+  level:
+    org.springframework.ai.chat.client.advisor: debug
