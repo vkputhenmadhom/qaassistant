@@ -1,52 +1,154 @@
-# QA ASSISTANT
+# QA Assistant
 
-## Configuration
+A Spring Boot question-answering API for Markdown notes. It embeds notes with
+Amazon Titan, stores vectors in PostgreSQL with pgvector, and uses Amazon
+Bedrock Converse to answer questions with retrieved context.
 
-Set `QAST_DB_USERNAME` and `QAST_DB_PASSWORD` to the PostgreSQL credentials
-before starting the application. The database URL is configured under
-`spring.datasource.url`.
+## Prerequisites
 
-Docker Compose reads these values from `.env` automatically. The file is
-gitignored; create it locally with `QAST_DB_USERNAME` and `QAST_DB_PASSWORD`.
-To run the application from a shell using the same values, export them first:
+- Java 21, Docker with Compose, and AWS credentials available to the AWS SDK.
+- Access to Bedrock in `ap-south-1`, with permission to invoke the configured
+  Titan embedding model and Nova Lite inference profile. Bedrock requests can
+  incur charges.
+- A free local port 5432 for PostgreSQL and port 8080 for the application.
+
+## Setup and run
+
+1. Create a local `.env` file in the project root (it is gitignored) and
+   replace the placeholders with your own credentials:
+
+   ```dotenv
+   QAST_DB_USERNAME=<postgres-username>
+   QAST_DB_PASSWORD=<postgres-password>
+   QAST_ADMIN_USERNAME=<admin-username>
+   QAST_ADMIN_PASSWORD=<admin-password>
+   ```
+
+   Do not commit this file or use example credentials in production. Docker
+   Compose and Spring Boot load `.env` from the working directory. Spring also
+   accepts these values from environment variables, which take precedence.
+   The application requires non-empty admin credentials.
+
+2. From the project root, start the database, then the app:
+
+   ```sh
+   docker compose up -d
+   ./mvnw spring-boot:run
+   ```
+
+   The configured datasource is `jdbc:postgresql://localhost:5432/qast`. Schema
+   initialization is enabled for the default `public.vector_store` table.
+   Compose currently defines no persistent database volume; removing or
+   recreating the container can discard stored vectors.
+
+3. Configure AWS credentials using the AWS SDK's standard credential chain
+   (for example, an AWS profile). The default model IDs, region, database URL,
+   corpus location, and prompt location are in `src/main/resources/application.yaml`.
+   The corpus glob `file:docs/corpus/*.md` is relative to the application's
+   working directory.
+
+## Try the API
+
+In another terminal, set the admin username for the examples below. `curl`
+will prompt for the password rather than putting it in the command history:
 
 ```sh
-set -a
-. ./.env
-set +a
+read -r -p "Admin username: " QAST_ADMIN_USERNAME
+export QAST_ADMIN_USERNAME
 ```
 
-## API errors
+Ingest the Markdown files in `docs/corpus`:
 
-Error responses have an `error` field with a client-safe message. Invalid
-requests return HTTP 400, invalid model responses or AWS SDK failures return
-HTTP 502, and unexpected failures return HTTP 500. Detailed upstream and
-unexpected errors are logged on the server. Validation errors include field
-names and constraint messages, for example `question: must not be blank`.
+```sh
+curl -sS -u "$QAST_ADMIN_USERNAME" -X POST http://localhost:8080/admin/ingest
+```
 
-## Admin operations
+The response contains `files` and `chunks` counts. Ingestion reads Markdown
+sections, splits with a 200-token chunk size and 50-token overlap, embeds each
+file's chunks, then replaces its existing vectors. Markdown sections that are
+already short may not be split further.
 
-Set `QAST_ADMIN_USERNAME` and `QAST_ADMIN_PASSWORD` in the environment before
-starting the application. The application refuses to start if either is empty.
-The admin endpoints require HTTP Basic authentication using those credentials.
-Use HTTPS outside local development; Basic authentication does not encrypt
-credentials.
+Ask a question:
 
-To call `POST /admin/ingest` or `DELETE /admin/vectors`, first authenticate to
-`GET /admin/csrf`. Retain its `XSRF-TOKEN` cookie and send both that cookie and
-the response body's `token` value in the `X-XSRF-TOKEN` header with the
-authenticated request.
+```sh
+curl -sS -X POST http://localhost:8080/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"What is the Bedrock Converse API?"}'
+```
 
-`DELETE /admin/vectors` deletes **all rows** in the configured PGVector table,
-including rows not created by this application, and returns a `deleted` count.
-After a reset, call `POST /admin/ingest` to load the remaining notes. Do not
-run ingestion and reset concurrently.
+The response contains `answer`, `confidence`, and `citations`. Retrieval uses
+up to four chunks with a similarity threshold of 0.2. The model generates the
+answer and confidence; the application builds one citation per retrieved
+chunk using its source, first 150 characters, and score when available. Thus a
+source may appear more than once. Bad citation entries are skipped; when no
+documents are retrieved, citations are empty.
 
-Re-ingestion replaces chunks for existing notes but does not remove chunks
-belonging to deleted notes; use a full reset and re-ingest to remove orphans.
+**Known limitation:** quotes are chunk prefixes, not necessarily the sentence
+supporting the answer; relevant text may appear later in the chunk. The system
+prompt is `src/main/resources/prompts/system.st`; it instructs the model to
+ground answers in the documents, state uncertainty, and be concise.
+
+Invalid questions (blank or longer than 1,000 characters) and malformed
+requests return HTTP 400. Model JSON and AWS SDK errors return 502; unexpected
+errors return 500. Error responses include a client-safe `error` message.
+
+## Admin operations and safety
+
+Admin endpoints require HTTP Basic authentication using the configured admin
+credentials. Use HTTPS outside local development; Basic authentication alone
+does not encrypt credentials. **CSRF protection is currently disabled for
+`/admin/**`**. Do not expose these endpoints to untrusted networks or browsers;
+enable CSRF protection before production use.
+
+Re-ingestion replaces chunks for files that still exist, but chunks from
+deleted notes remain. To remove all stored vectors and then reload the current
+notes, an authenticated administrator can call `DELETE /admin/vectors`,
+followed by `POST /admin/ingest`. **The delete removes every row in the
+configured vector table**, including rows not created by this application.
+Do not run reset and ingestion concurrently.
+
+Embedding failures happen before deletion for the affected file, so its old
+chunks remain. A failure during database replacement can still leave that file
+missing or partially stored; earlier files may already have been replaced.
+Deletion and insertion are not transactional.
+
+## Tests
+
+Run focused, mocked tests without calling Bedrock or deleting database rows:
+
+```sh
+./mvnw -Dtest=AskServiceTests,AskControllerTests,AskErrorHandlingTests,ChatClientConfigTests,IngestionServiceTests,VectorResetServiceTests,ConfigurationTests,AiExceptionHandlerTests test
+```
+
+To run the full suite, start PostgreSQL and supply the datasource credentials
+as described above:
+
+```sh
+./mvnw test
+```
+
+`QastApplicationTests` loads the application context and connects to the
+configured database. **Known test discrepancy:** `AdminSecurityTests` expects
+CSRF protection on admin mutations, while the current security configuration
+excludes `/admin/**`; that test fails until the configuration or test is
+updated.
+
+An opt-in live test sends a synthetic question to Bedrock with an invalid model
+ID and checks that the AWS error maps to HTTP 502:
+
+```sh
+./mvnw -Dtest=BedrockInvalidModelLiveTests -Dqast.live-bedrock-test=true test
+```
+
+It requires working AWS credentials and network access. The regular suite
+skips this live test.
 
 ## What I'd change for production
 
-- Replace the single environment-supplied admin account with centralized
-  authentication, individual administrator identities, and audit logging.
-- Enforce HTTPS and restrict network access to the admin endpoints.
+- Enable CSRF protection for admin mutations, enforce HTTPS, and restrict
+  network access to the admin endpoints.
+- Replace the single admin account with centralized authentication,
+  individual administrator identities, and audit logging.
+- Make per-file vector replacement transactional and handle deleted notes
+  without requiring a full reset.
+- Persist database storage and select citation excerpts relevant to the answer.

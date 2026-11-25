@@ -1,0 +1,77 @@
+package com.vinodai.qast.rag;
+
+import com.vinodai.qast.api.dto.AnswerResponse;
+import com.vinodai.qast.api.dto.Citation;
+import com.vinodai.qast.api.dto.ModelAnswer;
+import com.vinodai.qast.exception.InvalidModelResponseException;
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.ResponseEntity;
+import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.document.Document;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class AskServiceTests {
+
+    @Test
+    void buildsCitationsFromRetrievedDocumentsInsteadOfModelOutput() {
+        String text = "😀".repeat(151);
+        var documents = List.of(Document.builder().text(text).metadata("source", "first.md").score(0.9).build(),
+                Document.builder().text("another chunk").metadata("source", "first.md").score(0.8).build(),
+                new Document("short text", Map.of("source", "second.md")));
+        var result = ask(ChatResponse.builder().generations(List.of())
+                .metadata(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS, documents).build(),
+                new ModelAnswer("Answer", 0.8));
+
+        assertEquals("Answer", result.answer());
+        assertEquals(0.8, result.confidence());
+        assertEquals(List.of(new Citation("first.md", "😀".repeat(150), 0.9),
+                new Citation("first.md", "another chunk", 0.8),
+                new Citation("second.md", "short text", null)), result.citations());
+    }
+
+    @Test
+    void returnsEmptyCitationsWhenRetrievedDocumentsAreMissingOrEmpty() {
+        var answer = new ModelAnswer("Answer", 0.8);
+        assertEquals(List.of(), ask(ChatResponse.builder().generations(List.of()).build(), answer).citations());
+        assertEquals(List.of(), ask(ChatResponse.builder().generations(List.of())
+                .metadata(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS, List.of()).build(), answer).citations());
+    }
+
+    @Test
+    void skipsMalformedRetrievedDocumentsAndKeepsValidOnes() {
+        var answer = new ModelAnswer("Answer", 0.8);
+        assertThrows(IllegalStateException.class, () -> ask(ChatResponse.builder().generations(List.of())
+                .metadata(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS, "bad metadata").build(), answer));
+        var result = ask(ChatResponse.builder().generations(List.of())
+                .metadata(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS,
+                        List.of("not a document", new Document("missing source"),
+                                Document.builder().text("text").metadata("source", "note.md")
+                                        .score(Double.NaN).build(),
+                                Document.builder().text("useful").metadata("source", "valid.md")
+                                        .score(0.9).build())).build(), answer);
+        assertEquals("Answer", result.answer());
+        assertEquals(List.of(new Citation("valid.md", "useful", 0.9)), result.citations());
+    }
+
+    @Test
+    void rejectsMissingStructuredAnswer() {
+        assertThrows(InvalidModelResponseException.class, () -> ask(ChatResponse.builder().generations(List.of()).build(), null));
+    }
+
+    private AnswerResponse ask(ChatResponse response, ModelAnswer answer) {
+        ChatClient client = mock(ChatClient.class, RETURNS_DEEP_STUBS);
+        when(client.prompt().user("question").call().responseEntity(ModelAnswer.class))
+                .thenReturn(new ResponseEntity<>(response, answer));
+        return new AskService(client).ask("question");
+    }
+}

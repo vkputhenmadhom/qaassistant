@@ -2,16 +2,28 @@ package com.vinodai.qast.config;
 
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.SimpleLoggerAdvisor;
+import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
+import org.springframework.ai.vectorstore.SearchRequest;
+import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.io.Resource;
 
 @Configuration
 public class ChatClientConfig {
 
     @Bean
-    ChatClient chatClient(ChatClient.Builder builder) {
-        return builder.defaultSystem("Leave citations empty unless you were given source documents")
-                .defaultAdvisors( new SimpleLoggerAdvisor())
+    ChatClient chatClient(ChatClient.Builder builder, VectorStore vectorStore,
+                          @Value("${app.system-prompt-location}") Resource systemPrompt) {
+        var qaAdvisor = QuestionAnswerAdvisor.builder(vectorStore)
+                .searchRequest(SearchRequest.builder()
+                        .topK(4)
+                        .similarityThreshold(0.2)
+                        .build())
+                .build();
+        return builder.defaultSystem(systemPrompt)
+                .defaultAdvisors(qaAdvisor, new SimpleLoggerAdvisor())
                 .build();
 
     }

@@ -41,6 +41,12 @@ public class AiExceptionHandler {
         return error(HttpStatus.BAD_GATEWAY, "The model returned an invalid response.");
     }
 
+    @ExceptionHandler(InvalidModelResponseException.class)
+    public ResponseEntity<ErrorMessage> handleMissingModelResponse(InvalidModelResponseException exception) {
+        logger.error("Model returned no structured response", exception);
+        return error(HttpStatus.BAD_GATEWAY, "The model returned an invalid response.");
+    }
+
     @ExceptionHandler(SdkException.class)
     public ResponseEntity<ErrorMessage> handleAwsFailure(SdkException exception) {
         logger.error("AWS service request failed", exception);

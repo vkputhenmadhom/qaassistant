@@ -1,6 +1,9 @@
 spring:
   application:
     name: qast
+  config:
+    import:
+      - optional:file:.env[.properties]
 
   datasource:
     url: jdbc:postgresql://localhost:5432/qast
@@ -39,3 +42,4 @@ logging:
 
 app:
   corpus-location: file:docs/corpus/*.md
+  system-prompt-location: classpath:prompts/system.st

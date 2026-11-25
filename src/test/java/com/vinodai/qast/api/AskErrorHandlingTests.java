@@ -1,9 +1,12 @@
 package com.vinodai.qast.api;
 
-import com.vinodai.qast.api.dto.AnswerResponse;
 import com.vinodai.qast.config.AdminSecurityConfig;
+import com.vinodai.qast.rag.AskService;
+import com.vinodai.qast.api.dto.ModelAnswer;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.ResponseEntity;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.converter.BeanOutputConverter;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -29,7 +32,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @WebMvcTest(controllers = AskController.class,
         properties = {"QAST_ADMIN_USERNAME=test-admin", "QAST_ADMIN_PASSWORD=test-password"})
-@Import(AdminSecurityConfig.class)
+@Import({AdminSecurityConfig.class, AskService.class})
 class AskErrorHandlingTests {
 
     @Autowired
@@ -91,8 +94,9 @@ class AskErrorHandlingTests {
 
     @Test
     void unacceptableResponseTypeReturnsNotAcceptable() throws Exception {
-        when(chatClient.prompt().user(anyString()).call().entity(AnswerResponse.class))
-                .thenReturn(new AnswerResponse("answer", 1.0, List.of()));
+        when(chatClient.prompt().user(anyString()).call().responseEntity(ModelAnswer.class))
+                .thenReturn(new ResponseEntity<>(ChatResponse.builder().generations(List.of()).build(),
+                        new ModelAnswer("answer", 1.0)));
         mvc.perform(post("/ask").contentType(MediaType.APPLICATION_JSON)
                         .accept(MediaType.TEXT_PLAIN).content("{\"question\":\"test\"}"))
                 .andExpect(status().isNotAcceptable());
@@ -101,15 +105,15 @@ class AskErrorHandlingTests {
     @Test
     void invalidModelResponseReturnsBadGateway() throws Exception {
         JacksonException parsingError = assertThrows(JacksonException.class,
-                () -> new BeanOutputConverter<>(AnswerResponse.class).convert("broken model output"));
-        when(chatClient.prompt().user(anyString()).call().entity(AnswerResponse.class)).thenThrow(parsingError);
+                () -> new BeanOutputConverter<>(ModelAnswer.class).convert("broken model output"));
+        when(chatClient.prompt().user(anyString()).call().responseEntity(ModelAnswer.class)).thenThrow(parsingError);
 
         assertFailure(502, "The model returned an invalid response.");
     }
 
     @Test
     void awsFailureReturnsBadGateway() throws Exception {
-        when(chatClient.prompt().user(anyString()).call().entity(AnswerResponse.class))
+        when(chatClient.prompt().user(anyString()).call().responseEntity(ModelAnswer.class))
                 .thenThrow(SdkClientException.builder().message("secret AWS details").build());
 
         assertFailure(502, "The upstream AWS service failed.");
@@ -117,7 +121,7 @@ class AskErrorHandlingTests {
 
     @Test
     void unexpectedFailureReturnsInternalServerError() throws Exception {
-        when(chatClient.prompt().user(anyString()).call().entity(AnswerResponse.class))
+        when(chatClient.prompt().user(anyString()).call().responseEntity(ModelAnswer.class))
                 .thenThrow(new IllegalStateException("secret internal details"));
 
         assertFailure(500, "An unexpected error occurred.");
