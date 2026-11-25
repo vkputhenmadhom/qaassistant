@@ -2,6 +2,11 @@ spring:
   application:
     name: qast
 
+  datasource:
+    url: jdbc:postgresql://localhost:5432/qast
+    username: ${QAST_DB_USERNAME}
+    password: ${QAST_DB_PASSWORD}
+
   ai:
     bedrock:
       aws:
@@ -13,7 +18,24 @@ spring:
           temperature: 0.2
           max-tokens: 500
 
+      titan:
+        embedding:
+          model: amazon.titan-embed-text-v2:0
+          input-type: text
+
+    model:
+      embedding: bedrock-titan
+
+    vectorstore:
+      pgvector:
+        initialize-schema: true
+        dimensions: 1024
+        index-type: HNSW
+        distance-type: COSINE_DISTANCE
 
 logging:
   level:
     org.springframework.ai.chat.client.advisor: debug
+
+app:
+  corpus-location: file:docs/corpus/*.md

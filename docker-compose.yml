@@ -1,0 +1,10 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${QAST_DB_USERNAME:?Set QAST_DB_USERNAME in .env}
+      POSTGRES_PASSWORD: ${QAST_DB_PASSWORD:?Set QAST_DB_PASSWORD in .env}
+      POSTGRES_DB: qast
+      SCHEMA_NAME: public
