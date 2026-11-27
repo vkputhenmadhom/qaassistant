@@ -3,6 +3,7 @@ package com.vinodai.qast.exception;
 import com.vinodai.qast.api.dto.ErrorMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.client.GuardrailRefusalException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
@@ -51,6 +52,11 @@ public class AiExceptionHandler {
     public ResponseEntity<ErrorMessage> handleAwsFailure(SdkException exception) {
         logger.error("AWS service request failed", exception);
         return error(HttpStatus.BAD_GATEWAY, "The upstream AWS service failed.");
+    }
+
+    @ExceptionHandler(GuardrailBlockedException.class)
+    public ResponseEntity<ErrorMessage> handleGuardrailBlocked(GuardrailBlockedException exception) {
+        return error(HttpStatus.UNPROCESSABLE_CONTENT, exception.getMessage());
     }
 
     @ExceptionHandler(Exception.class)

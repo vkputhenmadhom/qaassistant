@@ -117,6 +117,25 @@ Invalid questions (blank or longer than 1,000 characters) and malformed
 requests return HTTP 400. Model JSON and AWS SDK errors return 502; unexpected
 errors return 500. Error responses include a client-safe `error` message.
 
+## Bedrock guardrails
+
+`app.guardrail.enabled`, `app.guardrail.id`, and `app.guardrail.version` are
+configured in `application.yaml` and can be overridden with
+`QAST_GUARDRAIL_ENABLED`, `QAST_GUARDRAIL_ID`, and `QAST_GUARDRAIL_VERSION`.
+The enabled setting uses the configured guardrail in `ap-south-1`; supply an ID
+and version valid for your environment and grant `bedrock:ApplyGuardrail` to
+the AWS credentials. Requests incur Bedrock charges. Set
+`QAST_GUARDRAIL_ENABLED=false` to bypass these checks for local development.
+
+An input intervention returns HTTP 422 without calling the model. Output
+blocks also return 422, while output anonymization replaces the answer with
+the masked text. Logs record the source and policy names, not the checked text.
+Guardrail checks cover the question and model answer only: **retrieved
+documents, tool results, and citation quotes are not independently checked or
+masked**. Do not rely on this as complete PII protection. Advisor debug logging
+can expose prompts and responses; leave it disabled when handling sensitive
+data.
+
 ## Admin operations and safety
 
 Admin endpoints require HTTP Basic authentication using the configured admin
@@ -142,7 +161,7 @@ Deletion and insertion are not transactional.
 Run focused, mocked tests without calling Bedrock or deleting database rows:
 
 ```sh
-./mvnw -Dtest=CatalogToolsTests,AskServiceTests,AskControllerTests,AskErrorHandlingTests,ChatClientConfigTests,IngestionServiceTests,VectorResetServiceTests,ConfigurationTests,AiExceptionHandlerTests test
+./mvnw -Dtest=GuardrailServiceTests,CatalogToolsTests,AskServiceTests,AskControllerTests,AskErrorHandlingTests,ChatClientConfigTests,IngestionServiceTests,VectorResetServiceTests,ConfigurationTests,AiExceptionHandlerTests test
 ```
 
 To run the full suite, start PostgreSQL and supply the datasource credentials

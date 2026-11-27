@@ -3,6 +3,7 @@ package com.vinodai.qast.config;
 import com.vinodai.qast.api.AskController;
 import com.vinodai.qast.api.dto.AskRequest;
 import com.vinodai.qast.api.dto.Citation;
+import com.vinodai.qast.guardrail.GuardrailService;
 import com.vinodai.qast.rag.AskService;
 import com.vinodai.qast.tools.CatalogTools;
 import org.junit.jupiter.api.Test;
@@ -56,7 +57,7 @@ class ChatClientConfigTests {
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
                 new CatalogTools(new ClassPathResource("data/catalog.csv")));
 
-        var result = new AskService(client).ask("What is course " + code + "?");
+        var result = new AskService(client, new GuardrailService(null, "", "", false)).ask("What is course " + code + "?");
 
         assertEquals("Catalog lookup complete", result.answer());
         assertEquals(List.of(), result.citations());
@@ -84,7 +85,8 @@ class ChatClientConfigTests {
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
                 new CatalogTools(new ClassPathResource("data/catalog.csv")));
 
-        var result = new AskController(new AskService(client)).ask(new AskRequest("What is Bedrock?"));
+        var result = new AskController(new AskService(client, new GuardrailService(null, "", "", false)))
+                .ask(new AskRequest("What is Bedrock?"));
 
         assertEquals("Answer", result.answer());
         assertEquals(List.of(new Citation("note.md", "Relevant corpus context", 0.9)), result.citations());
@@ -115,7 +117,8 @@ class ChatClientConfigTests {
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
                 new CatalogTools(new ClassPathResource("data/catalog.csv")));
 
-        var result = new AskService(client).ask("What does my note say about Bedrock and what is the fee for BDR-201?");
+        var result = new AskService(client, new GuardrailService(null, "", "", false))
+                .ask("What does my note say about Bedrock and what is the fee for BDR-201?");
 
         assertEquals(1, result.citations().size());
         ArgumentCaptor<Prompt> prompts = ArgumentCaptor.forClass(Prompt.class);
@@ -153,14 +156,14 @@ class ChatClientConfigTests {
         verify(model).call(prompt.capture());
         assertTrue(prompt.getValue().getUserMessage().getText().contains("Relevant corpus context"));
         assertTrue(prompt.getValue().getUserMessage().getText().contains("What is Bedrock?"));
-        assertTrue(prompt.getValue().getUserMessage().getText().contains("use both sources"));
+        assertTrue(prompt.getValue().getUserMessage().getText().contains("available tools"));
         String system = prompt.getValue().getSystemMessage().getText();
         assertTrue(system.contains("Q&A assistant for the user's technical notes"));
-        assertTrue(system.contains("actually call the lookupCourse tool"));
-        assertTrue(system.contains("answer from the provided documents"));
+        assertTrue(system.contains("call the course lookup tool"));
+        assertTrue(system.contains("use the context"));
         assertTrue(system.contains("State amounts with their currency"));
         assertTrue(system.contains("below 0.5"));
-        assertTrue(system.contains("one to three sentences"));
+        assertTrue(system.contains("1 to 3 sentences"));
         assertTrue(prompt.getValue().getOptions() instanceof ToolCallingChatOptions);
         var options = (ToolCallingChatOptions) prompt.getValue().getOptions();
         assertTrue(options.getToolCallbacks().stream()

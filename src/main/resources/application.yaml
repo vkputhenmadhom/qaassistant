@@ -38,9 +38,14 @@ spring:
 
 logging:
   level:
-    org.springframework.ai.chat.client.advisor: debug
+    org.springframework.ai.chat.client.advisor: info
 
 app:
   corpus-location: file:docs/corpus/*.md
   system-prompt-location: classpath:prompts/system.st
   rag-prompt-location: classpath:prompts/rag-template.st
+
+  guardrail:
+    id: ${QAST_GUARDRAIL_ID:x370uf9s11ph}
+    version: ${QAST_GUARDRAIL_VERSION:1}
+    enabled: ${QAST_GUARDRAIL_ENABLED:true}

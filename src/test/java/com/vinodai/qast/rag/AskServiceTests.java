@@ -3,6 +3,9 @@ package com.vinodai.qast.rag;
 import com.vinodai.qast.api.dto.AnswerResponse;
 import com.vinodai.qast.api.dto.Citation;
 import com.vinodai.qast.api.dto.ModelAnswer;
+import com.vinodai.qast.guardrail.GuardrailResponse;
+import com.vinodai.qast.guardrail.GuardrailService;
+import com.vinodai.qast.exception.GuardrailBlockedException;
 import com.vinodai.qast.exception.InvalidModelResponseException;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
@@ -10,6 +13,7 @@ import org.springframework.ai.chat.client.ResponseEntity;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.document.Document;
+import software.amazon.awssdk.services.bedrockruntime.model.GuardrailContentSource;
 
 import java.util.List;
 import java.util.Map;
@@ -19,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 class AskServiceTests {
 
@@ -68,10 +73,39 @@ class AskServiceTests {
         assertThrows(InvalidModelResponseException.class, () -> ask(ChatResponse.builder().generations(List.of()).build(), null));
     }
 
+    @Test
+    void inputInterventionPreventsModelCall() {
+        ChatClient client = mock(ChatClient.class);
+        GuardrailService guardrail = mock(GuardrailService.class);
+        when(guardrail.check("question", GuardrailContentSource.INPUT))
+                .thenReturn(new GuardrailResponse(true, true, "Blocked", List.of("content")));
+        assertEquals("Blocked", assertThrows(GuardrailBlockedException.class,
+                () -> new AskService(client, guardrail).ask("question")).getMessage());
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void outputMaskIsUsedAndBlockedOutputIsRejected() {
+        ChatClient client = mock(ChatClient.class, RETURNS_DEEP_STUBS);
+        GuardrailService guardrail = mock(GuardrailService.class);
+        when(client.prompt().user("question").call().responseEntity(ModelAnswer.class))
+                .thenReturn(new ResponseEntity<>(ChatResponse.builder().generations(List.of()).build(),
+                        new ModelAnswer("sensitive answer", 0.8)));
+        when(guardrail.check("question", GuardrailContentSource.INPUT))
+                .thenReturn(new GuardrailResponse(false, false, "question", List.of()));
+        when(guardrail.check("sensitive answer", GuardrailContentSource.OUTPUT))
+                .thenReturn(new GuardrailResponse(true, false, "masked answer", List.of("sensitive information")))
+                .thenReturn(new GuardrailResponse(true, true, "Blocked", List.of("content")));
+        var service = new AskService(client, guardrail);
+        assertEquals("masked answer", service.ask("question").answer());
+        assertEquals("Blocked", assertThrows(GuardrailBlockedException.class,
+                () -> service.ask("question")).getMessage());
+    }
+
     private AnswerResponse ask(ChatResponse response, ModelAnswer answer) {
         ChatClient client = mock(ChatClient.class, RETURNS_DEEP_STUBS);
         when(client.prompt().user("question").call().responseEntity(ModelAnswer.class))
                 .thenReturn(new ResponseEntity<>(response, answer));
-        return new AskService(client).ask("question");
+        return new AskService(client, new GuardrailService(null, "", "", false)).ask("question");
     }
 }

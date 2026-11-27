@@ -1,6 +1,7 @@
 package com.vinodai.qast.api;
 
 import com.vinodai.qast.exception.AiExceptionHandler;
+import com.vinodai.qast.guardrail.GuardrailService;
 import com.vinodai.qast.rag.AskService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -26,7 +27,8 @@ class BedrockInvalidModelLiveTests {
                 .region(Region.AP_SOUTH_1)
                 .options(BedrockChatOptions.builder().model("invalid-model-id-for-qast-test").build())
                 .build();
-        var mvc = MockMvcBuilders.standaloneSetup(new AskController(new AskService(ChatClient.create(model))))
+        var mvc = MockMvcBuilders.standaloneSetup(new AskController(new AskService(ChatClient.create(model),
+                        new GuardrailService(null, "", "", false))))
                 .setControllerAdvice(new AiExceptionHandler())
                 .build();
 

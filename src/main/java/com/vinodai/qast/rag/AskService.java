@@ -3,6 +3,8 @@ package com.vinodai.qast.rag;
 import com.vinodai.qast.api.dto.AnswerResponse;
 import com.vinodai.qast.api.dto.Citation;
 import com.vinodai.qast.api.dto.ModelAnswer;
+import com.vinodai.qast.guardrail.GuardrailService;
+import com.vinodai.qast.exception.GuardrailBlockedException;
 import com.vinodai.qast.exception.InvalidModelResponseException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,6 +13,7 @@ import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvi
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.document.Document;
 import org.springframework.stereotype.Service;
+import software.amazon.awssdk.services.bedrockruntime.model.GuardrailContentSource;
 
 import java.util.List;
 import java.util.Optional;
@@ -20,20 +23,30 @@ public class AskService {
 
     private static final Logger logger = LoggerFactory.getLogger(AskService.class);
     private final ChatClient chatClient;
+    private final GuardrailService guardrailService;
 
-    public AskService(ChatClient chatClient) {
+    public AskService(ChatClient chatClient, GuardrailService guardrailService) {
         this.chatClient = chatClient;
+        this.guardrailService = guardrailService;
     }
 
     public AnswerResponse ask(String question) {
+        var inputCheck = guardrailService.check(question, GuardrailContentSource.INPUT);
+        if (inputCheck.intervened()) {
+            throw new GuardrailBlockedException(inputCheck.outputText());
+        }
         var result = chatClient.prompt()
                 .user(question)
                 .call()
                 .responseEntity(ModelAnswer.class);
         ModelAnswer answer = result.entity();
         ChatResponse response = result.response();
-        if (answer == null || response == null) {
+        if (answer == null || answer.answer() == null || response == null) {
             throw new InvalidModelResponseException("Model returned no structured answer");
+        }
+        var outputCheck = guardrailService.check(answer.answer(), GuardrailContentSource.OUTPUT);
+        if (outputCheck.blocked()) {
+            throw new GuardrailBlockedException(outputCheck.outputText());
         }
 
         Object retrieved = response.getMetadata().get(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS);
@@ -45,7 +58,7 @@ public class AskService {
         } else {
             throw new IllegalStateException("Retrieved document metadata is not a list");
         }
-        return new AnswerResponse(answer.answer(), answer.confidence(), citations);
+        return new AnswerResponse(outputCheck.outputText(), answer.confidence(), citations);
     }
 
     private static Optional<Citation> toCitation(Object item) {

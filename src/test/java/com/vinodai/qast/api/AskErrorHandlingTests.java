@@ -3,6 +3,9 @@ package com.vinodai.qast.api;
 import com.vinodai.qast.config.AdminSecurityConfig;
 import com.vinodai.qast.rag.AskService;
 import com.vinodai.qast.api.dto.ModelAnswer;
+import com.vinodai.qast.guardrail.GuardrailResponse;
+import com.vinodai.qast.guardrail.GuardrailService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.ResponseEntity;
@@ -15,12 +18,14 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import software.amazon.awssdk.core.exception.SdkClientException;
+import software.amazon.awssdk.services.bedrockruntime.model.GuardrailContentSource;
 import tools.jackson.core.JacksonException;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -40,6 +45,23 @@ class AskErrorHandlingTests {
 
     @MockitoBean(answers = org.mockito.Answers.RETURNS_DEEP_STUBS)
     ChatClient chatClient;
+
+    @MockitoBean
+    GuardrailService guardrail;
+
+    @BeforeEach
+    void allowGuardrailChecks() {
+        when(guardrail.check(anyString(), any(GuardrailContentSource.class)))
+                .thenAnswer(invocation -> new GuardrailResponse(false, false, invocation.getArgument(0), List.of()));
+    }
+
+    @Test
+    void guardrailBlockReturnsMessageAndDoesNotCallModel() throws Exception {
+        when(guardrail.check("What is Bedrock?", GuardrailContentSource.INPUT))
+                .thenReturn(new GuardrailResponse(true, true, "Blocked by policy.", List.of("content")));
+        assertFailure(422, "Blocked by policy.");
+        verifyNoInteractions(chatClient);
+    }
 
     @Test
     void invalidQuestionsReturnBadRequest() throws Exception {
