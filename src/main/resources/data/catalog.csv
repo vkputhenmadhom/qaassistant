@@ -1,0 +1,16 @@
+code,title,fee_inr,duration_weeks,level
+AIP-C01,AWS Certified Gen AI Developer,377,4,Advanced
+AI-101,Introduction to Artificial Intelligence,4500,4,Beginner
+ML-201,Machine Learning Foundations,8500,8,Intermediate
+LLM-301,Large Language Model Applications,12000,6,Advanced
+RAG-201,Retrieval Augmented Generation,9500,5,Intermediate
+SAI-201,Spring AI Fundamentals,7500,4,Intermediate
+AWS-101,AWS Cloud Foundations,5000,4,Beginner
+BDR-201,Amazon Bedrock Essentials,8000,5,Intermediate
+PGV-201,PostgreSQL and pgvector,7000,4,Intermediate
+JAV-101,Java Programming Essentials,6000,6,Beginner
+SBT-201,Spring Boot Development,9000,8,Intermediate
+MLO-301,MLOps for AI Applications,14000,8,Advanced
+NLP-201,Natural Language Processing,10000,6,Intermediate
+SEC-301,Generative AI Security,12500,5,Advanced
+OBS-201,Application Observability,8000,4,Intermediate

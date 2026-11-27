@@ -17,7 +17,7 @@ spring:
 
       converse:
         chat:
-          model: apac.amazon.nova-lite-v1:0
+          model: in.anthropic.claude-haiku-4-5-20251001-v1:0
           temperature: 0.2
           max-tokens: 500
 
@@ -43,3 +43,4 @@ logging:
 app:
   corpus-location: file:docs/corpus/*.md
   system-prompt-location: classpath:prompts/system.st
+  rag-prompt-location: classpath:prompts/rag-template.st

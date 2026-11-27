@@ -84,9 +84,34 @@ source may appear more than once. Bad citation entries are skipped; when no
 documents are retrieved, citations are empty.
 
 **Known limitation:** quotes are chunk prefixes, not necessarily the sentence
-supporting the answer; relevant text may appear later in the chunk. The system
-prompt is `src/main/resources/prompts/system.st`; it instructs the model to
-ground answers in the documents, state uncertainty, and be concise.
+supporting the answer; relevant text may appear later in the chunk. Citations
+refer to retrieved notes, not the course catalog, and do not establish the
+provenance of catalog information. The system prompt is
+`src/main/resources/prompts/system.st` and the advisor template is
+`src/main/resources/prompts/rag-template.st`. They instruct the model to use
+documents and tool results as appropriate, including both for mixed questions.
+
+## Course catalog
+
+The application loads `src/main/resources/data/catalog.csv` at startup. The
+`lookupCourse` tool lets the model look up a course code after trimming and
+uppercasing it. Codes have at most nine characters: 2–5 letters, a hyphen,
+then three digits (such as `AI-101`) or a letter and two digits (such as
+`AIP-C01`). It returns the title, fee in INR, duration in weeks, and level, or
+an error for an invalid or unknown code. Each call is logged with its input
+(sanitized and truncated if necessary) and whether it succeeded. The prompt
+directs the model to use the tool for course details and the notes for other
+questions. CSV edits require an application restart, and invalid rows or
+duplicate codes prevent startup.
+The entries and fees are examples, not authoritative course information.
+
+For example:
+
+```sh
+curl -sS -X POST http://localhost:8080/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"What is the fee and duration for AI-101?"}'
+```
 
 Invalid questions (blank or longer than 1,000 characters) and malformed
 requests return HTTP 400. Model JSON and AWS SDK errors return 502; unexpected
@@ -117,7 +142,7 @@ Deletion and insertion are not transactional.
 Run focused, mocked tests without calling Bedrock or deleting database rows:
 
 ```sh
-./mvnw -Dtest=AskServiceTests,AskControllerTests,AskErrorHandlingTests,ChatClientConfigTests,IngestionServiceTests,VectorResetServiceTests,ConfigurationTests,AiExceptionHandlerTests test
+./mvnw -Dtest=CatalogToolsTests,AskServiceTests,AskControllerTests,AskErrorHandlingTests,ChatClientConfigTests,IngestionServiceTests,VectorResetServiceTests,ConfigurationTests,AiExceptionHandlerTests test
 ```
 
 To run the full suite, start PostgreSQL and supply the datasource credentials
