@@ -1,5 +1,6 @@
 package com.vinodai.qast.config;
 
+import com.vinodai.qast.observability.UsageLoggingAdvisor;
 import com.vinodai.qast.tools.CatalogTools;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.SimpleLoggerAdvisor;
@@ -29,7 +30,7 @@ public class ChatClientConfig {
                 .build();
         return builder.defaultSystem(systemPrompt)
                 .defaultTools(catalogTools)
-                .defaultAdvisors(qaAdvisor, new SimpleLoggerAdvisor())
+                .defaultAdvisors(qaAdvisor, new SimpleLoggerAdvisor(), new UsageLoggingAdvisor())
                 .build();
 
     }
