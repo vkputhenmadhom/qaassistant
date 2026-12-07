@@ -4,12 +4,28 @@ A Spring Boot question-answering API for Markdown notes. It embeds notes with
 Amazon Titan, stores vectors in PostgreSQL with pgvector, and uses Amazon
 Bedrock Converse to answer questions with retrieved context.
 
+## Tech stack
+
+| Area | Technology |
+|---|---|
+| Language and build | Java 21, Maven (wrapper) |
+| Framework | Spring Boot 4.2.0: Web MVC, Validation, Security, Actuator |
+| AI framework | Spring AI 2.1.0: `ChatClient`, `QuestionAnswerAdvisor`, `@Tool` tool calling, structured output, prompt templates |
+| Chat model | Anthropic Claude Haiku 4.5 on Amazon Bedrock (`in.` inference profile, `ap-south-1`) via the Converse API; Amazon Nova Lite was used for comparison |
+| Embeddings | Amazon Titan Text Embeddings V2 (1024 dimensions) |
+| Vector store | PostgreSQL 17 with pgvector (HNSW index, cosine distance), run with Docker Compose |
+| Ingestion | Spring AI Markdown document reader and token text splitter |
+| Safety | Amazon Bedrock Guardrails through `ApplyGuardrail` (AWS SDK for Java v2) |
+| Tool data | Apache Commons CSV, for the course catalog |
+| Evaluation | Bash, curl and jq scripts in `eval/` |
+
 ## Prerequisites
 
 - Java 21, Docker with Compose, and AWS credentials available to the AWS SDK.
 - Access to Bedrock in `ap-south-1`, with permission to invoke the configured
-  Titan embedding model and Nova Lite inference profile. Bedrock requests can
-  incur charges.
+  Titan embedding model and Anthropic Claude Haiku inference profile. If
+  guardrails are enabled, permission to apply the configured guardrail is also
+  required. Bedrock requests can incur charges.
 - A free local port 5432 for PostgreSQL and port 8080 for the application.
 
 ## Setup and run
@@ -29,7 +45,17 @@ Bedrock Converse to answer questions with retrieved context.
    accepts these values from environment variables, which take precedence.
    The application requires non-empty admin credentials.
 
-2. From the project root, start the database, then the app:
+2. Configure AWS credentials using the AWS SDK's standard credential chain
+   (for example, an AWS profile). The model IDs, region, database URL, corpus
+   location, and prompt locations are in `src/main/resources/application.yaml`.
+   The corpus glob `file:docs/corpus/*.md` is relative to the application's
+   working directory.
+
+   Guardrails are enabled by default. Configure a guardrail ID and version for
+   your AWS environment, or explicitly disable the checks for local
+   development as described in [Bedrock guardrails](#bedrock-guardrails).
+
+3. From the project root, start the database, then the app:
 
    ```sh
    docker compose up -d
@@ -40,12 +66,6 @@ Bedrock Converse to answer questions with retrieved context.
    initialization is enabled for the default `public.vector_store` table.
    Compose currently defines no persistent database volume; removing or
    recreating the container can discard stored vectors.
-
-3. Configure AWS credentials using the AWS SDK's standard credential chain
-   (for example, an AWS profile). The default model IDs, region, database URL,
-   corpus location, and prompt location are in `src/main/resources/application.yaml`.
-   The corpus glob `file:docs/corpus/*.md` is relative to the application's
-   working directory.
 
 ## Try the API
 
@@ -122,10 +142,24 @@ errors return 500. Error responses include a client-safe `error` message.
 `app.guardrail.enabled`, `app.guardrail.id`, and `app.guardrail.version` are
 configured in `application.yaml` and can be overridden with
 `QAST_GUARDRAIL_ENABLED`, `QAST_GUARDRAIL_ID`, and `QAST_GUARDRAIL_VERSION`.
-The enabled setting uses the configured guardrail in `ap-south-1`; supply an ID
-and version valid for your environment and grant `bedrock:ApplyGuardrail` to
-the AWS credentials. Requests incur Bedrock charges. Set
-`QAST_GUARDRAIL_ENABLED=false` to bypass these checks for local development.
+The guardrail is **enabled by default**. The configured ID is
+environment-specific: set the ID and version to those of a guardrail in your
+AWS account and configured Bedrock region, and grant `bedrock:ApplyGuardrail`
+to the AWS credentials. Requests incur Bedrock charges. For example, add these
+to `.env`:
+
+```dotenv
+QAST_GUARDRAIL_ENABLED=true
+QAST_GUARDRAIL_ID=<guardrail-id>
+QAST_GUARDRAIL_VERSION=<guardrail-version>
+```
+
+Set `QAST_GUARDRAIL_ENABLED=false` to bypass the checks for local development;
+this disables guardrail protection. The guardrail client uses
+`spring.ai.bedrock.aws.region`, currently `ap-south-1`. Change that property in
+`application.yaml` or override it with the environment variable
+`SPRING_AI_BEDROCK_AWS_REGION`. Restart the application after configuration
+changes.
 
 An input intervention returns HTTP 422 without calling the model. Output
 blocks also return 422, while output anonymization replaces the answer with
@@ -135,6 +169,12 @@ documents, tool results, and citation quotes are not independently checked or
 masked**. Do not rely on this as complete PII protection. Advisor debug logging
 can expose prompts and responses; leave it disabled when handling sensitive
 data.
+
+### Recorded guardrail observations
+
+![Comparison of guardrail results for prompt injection, sensitive information, and normal questions across Nova and Haiku](docs/images/guardrail-results.png)
+
+These are recorded observations, not a guarantee of protection.
 
 ## Admin operations and safety
 
@@ -161,7 +201,7 @@ Deletion and insertion are not transactional.
 Run focused, mocked tests without calling Bedrock or deleting database rows:
 
 ```sh
-./mvnw -Dtest=GuardrailServiceTests,CatalogToolsTests,AskServiceTests,AskControllerTests,AskErrorHandlingTests,ChatClientConfigTests,IngestionServiceTests,VectorResetServiceTests,ConfigurationTests,AiExceptionHandlerTests test
+./mvnw -Dtest=BedrockRuntimeConfigTests,GuardrailServiceTests,CatalogToolsTests,AskServiceTests,AskControllerTests,AskErrorHandlingTests,ChatClientConfigTests,IngestionServiceTests,VectorResetServiceTests,ConfigurationTests,AiExceptionHandlerTests test
 ```
 
 To run the full suite, start PostgreSQL and supply the datasource credentials
