@@ -19,7 +19,7 @@ public class UsageLoggingAdvisor implements CallAdvisor {
     public ChatClientResponse adviseCall(ChatClientRequest chatClientRequest, CallAdvisorChain callAdvisorChain) {
         long startTime = System.nanoTime();
         String modelName = chatClientRequest.prompt().getOptions() != null ? chatClientRequest.prompt().getOptions().getModel() : null;
-        logger.info("outcome=start model={}", modelName);
+        logger.debug("event=start model={}", modelName);
         ChatClientResponse response;
         try {
             response = callAdvisorChain.nextCall(chatClientRequest);
