@@ -5,6 +5,7 @@ import com.vinodai.qast.api.dto.AskRequest;
 import com.vinodai.qast.api.dto.Citation;
 import com.vinodai.qast.guardrail.GuardrailService;
 import com.vinodai.qast.rag.AskService;
+import com.vinodai.qast.observability.ModelPricing;
 import com.vinodai.qast.tools.CatalogTools;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -55,7 +56,7 @@ class ChatClientConfigTests {
                         "{\"answer\":\"Catalog lookup complete\",\"confidence\":0.9}")))));
         ChatClient client = new ChatClientConfig().chatClient(ChatClient.builder(model), vectorStore,
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
-                new CatalogTools(new ClassPathResource("data/catalog.csv")));
+                new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class));
 
         var result = new AskService(client, new GuardrailService(null, "", "", false)).ask("What is course " + code + "?");
 
@@ -74,6 +75,7 @@ class ChatClientConfigTests {
     void retrievedDocumentsBecomeCitationsInControllerResponse() throws IOException {
         ChatModel model = mock(ChatModel.class);
         VectorStore vectorStore = mock(VectorStore.class);
+        ModelPricing modelPricing = mock(ModelPricing.class);
         when(model.getOptions()).thenReturn(BedrockChatOptions.builder().model("test-model").build());
         when(vectorStore.similaritySearch(any(SearchRequest.class)))
                 .thenReturn(List.of(Document.builder().text("Relevant corpus context")
@@ -83,7 +85,7 @@ class ChatClientConfigTests {
                         "{\"answer\":\"Answer\",\"confidence\":0.8}")))));
         ChatClient client = new ChatClientConfig().chatClient(ChatClient.builder(model), vectorStore,
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
-                new CatalogTools(new ClassPathResource("data/catalog.csv")));
+                new CatalogTools(new ClassPathResource("data/catalog.csv")), modelPricing);
 
         var result = new AskController(new AskService(client, new GuardrailService(null, "", "", false)))
                 .ask(new AskRequest("What is Bedrock?"));
@@ -92,6 +94,7 @@ class ChatClientConfigTests {
         assertEquals(List.of(new Citation("note.md", "Relevant corpus context", 0.9)), result.citations());
         ArgumentCaptor<Prompt> prompt = ArgumentCaptor.forClass(Prompt.class);
         verify(model).call(prompt.capture());
+        verify(modelPricing).cost(org.mockito.ArgumentMatchers.eq("test-model"), any());
         String promptText = prompt.getValue().getContents();
         assertTrue(promptText.contains("\"confidence\""));
         assertTrue(promptText.contains("\"answer\""));
@@ -115,7 +118,7 @@ class ChatClientConfigTests {
                         "{\"answer\":\"Bedrock and course details\",\"confidence\":0.9}")))));
         ChatClient client = new ChatClientConfig().chatClient(ChatClient.builder(model), vectorStore,
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
-                new CatalogTools(new ClassPathResource("data/catalog.csv")));
+                new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class));
 
         var result = new AskService(client, new GuardrailService(null, "", "", false))
                 .ask("What does my note say about Bedrock and what is the fee for BDR-201?");
@@ -143,7 +146,7 @@ class ChatClientConfigTests {
                 .thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("Answer")))));
         ChatClient client = new ChatClientConfig().chatClient(ChatClient.builder(model), vectorStore,
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
-                new CatalogTools(new ClassPathResource("data/catalog.csv")));
+                new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class));
 
         assertEquals("Answer", client.prompt().user("What is Bedrock?").call().content());
 

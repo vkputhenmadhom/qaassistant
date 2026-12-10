@@ -10,10 +10,16 @@ import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.core.Ordered;
 
+import java.math.BigDecimal;
 import java.util.concurrent.TimeUnit;
 
 public class UsageLoggingAdvisor implements CallAdvisor {
     private static final Logger logger = LoggerFactory.getLogger(UsageLoggingAdvisor.class);
+    private final ModelPricing modelPricing;
+
+    public UsageLoggingAdvisor(ModelPricing modelPricing) {
+        this.modelPricing = modelPricing;
+    }
 
     @Override
     public ChatClientResponse adviseCall(ChatClientRequest chatClientRequest, CallAdvisorChain callAdvisorChain) {
@@ -33,14 +39,15 @@ public class UsageLoggingAdvisor implements CallAdvisor {
             ChatResponseMetadata metadata = response.chatResponse().getMetadata();
             Usage usage = metadata.getUsage();
             if (usage != null) {
-                logger.info("outcome=ok model={} promptTokens={} completionTokens={} totalTokens={} latencyMs={}",
+                String costUsd = modelPricing.cost(modelName, usage).map(BigDecimal::toPlainString).orElse("unknown");
+                logger.info("outcome=ok model={} promptTokens={} completionTokens={} totalTokens={} latencyMs={} costUsd={}",
                         modelName, usage.getPromptTokens(), usage.getCompletionTokens(),
-                        usage.getTotalTokens(), latencyMs);
+                        usage.getTotalTokens(), latencyMs, costUsd);
             } else {
-                logger.info("outcome=ok model={} latencyMs={}", modelName, latencyMs);
+                logger.info("outcome=ok model={} latencyMs={} costUsd=unknown", modelName, latencyMs);
             }
         } else {
-            logger.info("outcome=ok latencyMs={}", latencyMs);
+            logger.info("outcome=ok model={} latencyMs={} costUsd=unknown", modelName, latencyMs);
         }
         return response;
     }

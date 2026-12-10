@@ -1,9 +1,9 @@
 package com.vinodai.qast.config;
 
 import com.vinodai.qast.observability.UsageLoggingAdvisor;
+import com.vinodai.qast.observability.ModelPricing;
 import com.vinodai.qast.tools.CatalogTools;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.client.advisor.SimpleLoggerAdvisor;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.prompt.PromptTemplate;
 import org.springframework.ai.vectorstore.SearchRequest;
@@ -20,7 +20,7 @@ public class ChatClientConfig {
     ChatClient chatClient(ChatClient.Builder builder, VectorStore vectorStore,
                           @Value("${app.system-prompt-location}") Resource systemPrompt,
                           @Value("${app.rag-prompt-location}") Resource ragTemplate,
-                          CatalogTools catalogTools) {
+                          CatalogTools catalogTools, ModelPricing modelPricing) {
         var qaAdvisor = QuestionAnswerAdvisor.builder(vectorStore)
                 .searchRequest(SearchRequest.builder()
                         .topK(4)
@@ -30,7 +30,7 @@ public class ChatClientConfig {
                 .build();
         return builder.defaultSystem(systemPrompt)
                 .defaultTools(catalogTools)
-                .defaultAdvisors(qaAdvisor, new SimpleLoggerAdvisor(), new UsageLoggingAdvisor())
+                .defaultAdvisors(qaAdvisor, new UsageLoggingAdvisor(modelPricing))
                 .build();
 
     }

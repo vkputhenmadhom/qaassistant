@@ -49,3 +49,12 @@ app:
     id: ${QAST_GUARDRAIL_ID:x370uf9s11ph}
     version: ${QAST_GUARDRAIL_VERSION:1}
     enabled: ${QAST_GUARDRAIL_ENABLED:true}
+
+  pricing:
+    models: #ap-south-1 , in./apac. cross-region profiles, copied from the Bedrock pricing page on 2026-12-09
+      "[in.anthropic.claude-haiku-4-5-20251001-v1:0]":
+        input-per-million: 1.00
+        output-per-million: 5.0
+      "[apac.amazon.nova-lite-v1:0]":
+        input-per-million: 0.071
+        output-per-million: 0.284
