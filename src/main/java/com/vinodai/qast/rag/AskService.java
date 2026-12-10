@@ -89,6 +89,7 @@ public class AskService {
         return new EvalAnswer(new AnswerResponse(outputCheck.outputText(), answer.confidence(), citations), usage);
     }
 
+    // Detect missing per-round usage inside the tool loop so partial totals are not reported as complete costs.
     private static class EvalUsageAdvisor implements CallAdvisor {
         private boolean seen;
         private boolean missing;

@@ -207,21 +207,26 @@ the request rate or add a delay between questions before rerunning.
 Scores require listed `mustContain` facts, absence of `mustNotContain` facts, expected citation and actual catalog tool
 call where specified. Matching is case-insensitive and ignores commas and
 spaces between digits. Out-of-scope and invalid answers must signal that the
-answer is unknown, for example "don't know" or "not found"; unknown
-course answers must indicate the course is unknown and contain no numeric fee.
-These are heuristic checks, not semantic judgments. Blocked out-of-scope requests pass; other
-blocked requests and errors fail. The CSV includes failure reasons and leaves
-unknown costs empty; answers are truncated to 120 characters. CSVs may contain
+answer is unknown, for example "don't know" or "not found"; the unknown-course
+case also rejects the configured `mustNotContain` value `INR`. This is a
+heuristic and does not catch every possible guessed fee.
+These are heuristic checks, not semantic judgments. Blocked out-of-scope requests pass with
+reason `blocked-by-guardrail`; other blocked requests and errors fail. The CSV includes tool-call status, error class,
+token counts and failure reasons, and leaves unknown costs empty; answers are
+truncated to 120 characters. CSVs may contain
 sensitive answer text. Output filenames use the model ID without periods or
 colons and a minute-resolution timestamp; an existing file is never overwritten.
 
 Latency covers the full request, including guardrails and retrieval; p50 and
-p95 use nearest-rank percentiles. Token usage comes from the chat response and
-includes tool-calling rounds. Prompt and completion averages use only requests
+p95 use nearest-rank percentiles over `outcome=ok` rows only, with coverage
+reported; both are `unknown` when there are no successful requests. Token usage
+comes from the chat response and includes tool-calling rounds. Prompt and completion averages use only requests
 with known token usage and report coverage. Average cost covers chat-model
 tokens only, excluding embeddings and guardrails; cost per 1,000 is that
-average multiplied by 1,000. Both are `unknown` if any request has unknown usage or pricing, including blocked or
-failed requests whose usage is unavailable.
+average multiplied by 1,000. Both use only rows with known costs and report
+their coverage; they are `unknown` when no costs are known. Because blocked or
+failed requests can incur charges without reporting usage, these estimates may
+understate actual costs.
 
 ## Admin operations and safety
 

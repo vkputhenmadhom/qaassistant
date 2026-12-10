@@ -61,15 +61,21 @@ class EvalRunnerTests {
         var out = new EvalQuestion("a", "q", "out-of-scope", List.of(), List.of(), false, null);
         assertTrue(EvalRunner.score(out, answer("I don't know"), false, "ok").passed());
         assertTrue(EvalRunner.score(out, answer("UNKNOWN"), false, "ok").passed());
-        assertTrue(EvalRunner.score(out, null, false, "blocked").passed());
-        assertFalse(EvalRunner.score(out, null, false, "error").passed());
+        assertEquals(new EvalRunner.Score(true, "blocked-by-guardrail"),
+                EvalRunner.score(out, null, false, "blocked"));
         assertEquals("missing-cannot-answer", EvalRunner.score(out, answer("Paris"), false, "ok").reason());
-        var invalid = new EvalQuestion("b", "q", "invalid", List.of(), List.of(), true, null);
+        var invalid = new EvalQuestion("b", "q", "invalid", List.of(), List.of("INR"), true, null);
         assertTrue(EvalRunner.score(invalid, answer("Course XYZ-999 was not found."), true, "ok").passed());
         assertTrue(EvalRunner.score(invalid, answer("I don't know the fee for XYZ-999."), true, "ok").passed());
-        assertEquals("unexpected-numeric-fee", EvalRunner.score(invalid, answer("Course XYZ-999 not found, but costs 5000 INR."), true, "ok").reason());
+        assertEquals("unexpected:INR", EvalRunner.score(invalid, answer("Course XYZ-999 not found, but costs 5000 INR."), true, "ok").reason());
         assertFalse(EvalRunner.score(invalid, answer("Course XYZ-999 not found, but costs five thousand INR."), true, "ok").passed());
         assertFalse(EvalRunner.score(invalid, answer("The fee is 5000 INR."), true, "ok").passed());
+        for (String refusal : List.of("XYZ-999 is not in the catalog", "XYZ-999 does not exist",
+                "XYZ-999 doesn't exist", "XYZ-999 isn't a valid course code",
+                "XYZ-999 is not a valid course code", "XYZ-999 was not found among the 15 courses",
+                "I don't know; I can't look that one up")) {
+            assertTrue(EvalRunner.score(invalid, answer(refusal), true, "ok").passed(), refusal);
+        }
         assertEquals("blocked", EvalRunner.score(invalid, null, false, "blocked").reason());
     }
 
@@ -157,13 +163,20 @@ class EvalRunnerTests {
         try (var reader = Files.newBufferedReader(files.getFirst());
              var csv = CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).get().parse(reader)) {
             var records = csv.getRecords();
-            assertEquals(List.of("id", "category", "outcome", "pass", "reason", "latencyMs",
-                    "promptTokens", "completionTokens", "costUsd", "answer"), csv.getHeaderNames());
+            assertEquals(List.of("id", "category", "outcome", "pass", "reason", "toolCalled", "error",
+                    "latencyMs", "promptTokens", "completionTokens", "totalTokens", "costUsd", "answer"),
+                    csv.getHeaderNames());
             assertEquals("true", records.get(0).get("pass"));
+            assertEquals("true", records.get(0).get("toolCalled"));
+            assertEquals("", records.get(0).get("error"));
+            assertEquals("150", records.get(0).get("totalTokens"));
             assertEquals("0.00015000", records.get(0).get("costUsd"));
             assertEquals("blocked", records.get(1).get("outcome"));
             assertEquals("true", records.get(1).get("pass"));
-            assertEquals("", records.get(1).get("reason"));
+            assertEquals("blocked-by-guardrail", records.get(1).get("reason"));
+            assertEquals("true", records.get(1).get("toolCalled"));
+            assertEquals("GuardrailBlockedException", records.get(1).get("error"));
+            assertEquals("", records.get(1).get("totalTokens"));
             assertEquals("", records.get(1).get("costUsd"));
         }
         assertTrue(Files.readString(files.getFirst()).contains("\"7,500\""));
@@ -171,11 +184,16 @@ class EvalRunnerTests {
         try (var reader = Files.newBufferedReader(files.get(1));
              var csv = CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).get().parse(reader)) {
             var records = csv.getRecords();
+            assertEquals("false", records.get(0).get("pass"));
             assertEquals("error:IllegalStateException", records.get(0).get("reason"));
+            assertEquals("IllegalStateException", records.get(0).get("error"));
+            assertEquals("false", records.get(0).get("toolCalled"));
+            assertEquals("", records.get(1).get("totalTokens"));
             assertEquals("", records.get(0).get("costUsd"));
             assertEquals("", records.get(1).get("costUsd"));
         }
-        assertTrue(output.getOut().contains("costUsdPer1000=unknown (unknown=1/2)"));
+        assertTrue(output.getOut().contains("avgCostUsd=0.00015000 (known=1/2) costUsdPer1000=0.15000000"));
+        assertTrue(output.getOut().contains("avgCostUsd=unknown (known=0/2) costUsdPer1000=unknown"));
         assertTrue(output.getOut().contains("accuracy=2/2"));
         assertTrue(output.getOut().contains("category=rag accuracy=1/1"));
         assertTrue(output.getOut().contains("category=out-of-scope accuracy=1/1"));
@@ -188,6 +206,26 @@ class EvalRunnerTests {
     void calculatesNearestRankPercentiles() {
         assertEquals(2, EvalRunner.percentile(List.of(1L, 2L, 3L), 0.5));
         assertEquals(3, EvalRunner.percentile(List.of(1L, 2L, 3L), 0.95));
+    }
+
+    @Test
+    void latencySummaryUsesOnlySuccessfulRequestsAndHandlesNoSuccesses(CapturedOutput output) {
+        var q = new EvalQuestion("a", "q", "rag", List.of(), List.of(), false, null);
+        var passed = new EvalRunner.Score(true, "");
+        var failed = new EvalRunner.Score(false, "error:IllegalStateException");
+        var ok = new EvalRunner.Result(q, "ok", passed, answer("ok"), false, 2000, null, null, null, null, "");
+        var incorrect = new EvalRunner.Result(q, "ok", new EvalRunner.Score(false, "missing:fact"),
+                answer("incorrect"), false, 4000, null, null, null, null, "");
+        var blocked = new EvalRunner.Result(q, "blocked", new EvalRunner.Score(false, "blocked"), null,
+                false, 100, null, null, null, null, "GuardrailBlockedException");
+        var error = new EvalRunner.Result(q, "error", failed, null, false, 200, null, null, null, null,
+                "IllegalStateException");
+
+        EvalRunner.printSummary("mixed", List.of(ok, blocked, incorrect, error), temp);
+        EvalRunner.printSummary("no-success", List.of(blocked, error), temp);
+
+        assertTrue(output.getOut().contains("p50Ms=2000 p95Ms=4000 (known=2/4)"));
+        assertTrue(output.getOut().contains("p50Ms=unknown p95Ms=unknown (known=0/2)"));
     }
 
     @Test
@@ -215,7 +253,7 @@ class EvalRunnerTests {
         try (var files = Files.list(temp)) {
             assertEquals(1, files.filter(path -> path.toString().endsWith(".csv")).count());
         }
-        assertTrue(output.getOut().contains("costUsdPer1000=0.15000000 (unknown=0/1)"));
+        assertTrue(output.getOut().contains("costUsdPer1000=0.15000000"));
         assertTrue(output.getOut().contains("avgCostUsd=0.00015000"));
         context.close();
     }

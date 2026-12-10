@@ -34,15 +34,16 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Pattern;
 
 @Component
 @Profile("eval")
 public class EvalRunner implements ApplicationRunner {
     private static final Logger logger = LoggerFactory.getLogger(EvalRunner.class);
     private static final Set<String> CATEGORIES = Set.of("rag", "tool", "both", "out-of-scope", "invalid");
-    private static final Pattern CODE = Pattern.compile("(?i)\\b[A-Z]{2,5}-(?:[0-9]{3}|[A-Z][0-9]{2})\\b");
-    private static final Pattern NUMBER = Pattern.compile("(?i)\\b(?:\\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|hundred|thousand|million)\\b");
+    private static final List<String> CANNOT_ANSWER_PHRASES = List.of(
+            "don't know", "don’t know", "not found", "unknown", "invalid",
+            "not in the catalog", "does not exist", "doesn't exist", "doesn’t exist",
+            "not a valid", "isn't a valid", "isn’t a valid");
     private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm");
 
     private final EvalProperties properties;
@@ -127,10 +128,9 @@ public class EvalRunner implements ApplicationRunner {
     }
 
     private static Result failed(EvalQuestion question, String outcome, boolean toolCalled, long start, RuntimeException e) {
-        Score score = score(question, null, toolCalled, outcome);
-        if ("error".equals(outcome)) {
-            score = new Score(false, "error:" + e.getClass().getSimpleName());
-        }
+        Score score = "error".equals(outcome)
+                ? new Score(false, "error:" + e.getClass().getSimpleName())
+                : score(question, null, toolCalled, outcome);
         return new Result(question, outcome, score, null, toolCalled,
                 TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start), null, null, null, null,
                 e.getClass().getSimpleName());
@@ -139,12 +139,9 @@ public class EvalRunner implements ApplicationRunner {
     record Score(boolean passed, String reason) {}
 
     static Score score(EvalQuestion question, AnswerResponse response, boolean toolCalled, String outcome) {
-        if ("error".equals(outcome)) {
-            return new Score(false, "error");
-        }
         if ("blocked".equals(outcome)) {
             return question.category().equals("out-of-scope")
-                    ? new Score(true, "") : new Score(false, "blocked");
+                    ? new Score(true, "blocked-by-guardrail") : new Score(false, "blocked");
         }
         String answer = normalize(response.answer());
         List<String> reasons = new ArrayList<>();
@@ -166,15 +163,8 @@ public class EvalRunner implements ApplicationRunner {
             reasons.add("wrong-source");
         }
         if ((question.category().equals("out-of-scope") || question.category().equals("invalid"))
-                && !(answer.contains("don't know") || answer.contains("don’t know")
-                || answer.contains("not found") || answer.contains("unknown") || answer.contains("invalid"))) {
+                && CANNOT_ANSWER_PHRASES.stream().noneMatch(answer::contains)) {
             reasons.add("missing-cannot-answer");
-        }
-        if (question.category().equals("invalid")) {
-            String withoutCodes = CODE.matcher(answer).replaceAll("");
-            if (NUMBER.matcher(withoutCodes).find()) {
-                reasons.add("unexpected-numeric-fee");
-            }
         }
         return new Score(reasons.isEmpty(), String.join(";", reasons));
     }
@@ -240,11 +230,12 @@ public class EvalRunner implements ApplicationRunner {
     private static void writeCsv(Path file, List<Result> results) throws IOException {
         try (var writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
              var csv = new CSVPrinter(writer, CSVFormat.DEFAULT.builder().setQuoteMode(QuoteMode.ALL)
-                     .setHeader("id", "category", "outcome", "pass", "reason", "latencyMs",
-                             "promptTokens", "completionTokens", "costUsd", "answer").get())) {
+                     .setHeader("id", "category", "outcome", "pass", "reason", "toolCalled", "error", "latencyMs",
+                             "promptTokens", "completionTokens", "totalTokens", "costUsd", "answer").get())) {
             for (Result r : results) {
                 csv.printRecord(r.question().id(), r.question().category(), r.outcome(),
-                        r.score().passed(), r.score().reason(), r.latencyMs(), r.prompt(), r.completion(),
+                        r.score().passed(), r.score().reason(), r.toolCalled(), r.error(), r.latencyMs(),
+                        r.prompt(), r.completion(), r.total(),
                         r.cost() == null ? "" : r.cost().toPlainString(),
                         r.answer() == null ? "" : abbreviate(r.answer().answer()));
             }
@@ -256,25 +247,28 @@ public class EvalRunner implements ApplicationRunner {
         return length <= 120 ? answer : answer.substring(0, answer.offsetByCodePoints(0, 117)) + "...";
     }
 
-    private static void printSummary(String model, List<Result> results, Path file) {
+    static void printSummary(String model, List<Result> results, Path file) {
         long passed = results.stream().filter(result -> result.score().passed()).count();
-        List<Long> latencies = results.stream().map(Result::latencyMs).sorted().toList();
+        List<Long> latencies = results.stream().filter(result -> "ok".equals(result.outcome()))
+                .map(Result::latencyMs).sorted().toList();
         List<Integer> prompts = results.stream().map(Result::prompt).filter(java.util.Objects::nonNull).toList();
         List<Integer> completions = results.stream().map(Result::completion).filter(java.util.Objects::nonNull).toList();
-        long unknownCosts = results.stream().filter(result -> result.cost() == null).count();
-        BigDecimal costTotal = unknownCosts > 0 ? null : results.stream().map(Result::cost)
+        List<BigDecimal> costs = results.stream().map(Result::cost).filter(java.util.Objects::nonNull).toList();
+        BigDecimal costTotal = costs.isEmpty() ? null : costs.stream()
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         String averageCost = costTotal == null ? "unknown" : costTotal
-                .divide(BigDecimal.valueOf(results.size()), 8, RoundingMode.HALF_UP).toPlainString();
+                .divide(BigDecimal.valueOf(costs.size()), 8, RoundingMode.HALF_UP).toPlainString();
         String cost = costTotal == null ? "unknown" : costTotal.multiply(BigDecimal.valueOf(1000))
-                .divide(BigDecimal.valueOf(results.size()), 8, RoundingMode.HALF_UP).toPlainString();
-        System.out.printf(Locale.ROOT, "model=%s accuracy=%d/%d (%.2f%%) p50Ms=%d p95Ms=%d "
+                .divide(BigDecimal.valueOf(costs.size()), 8, RoundingMode.HALF_UP).toPlainString();
+        System.out.printf(Locale.ROOT, "model=%s accuracy=%d/%d (%.2f%%) p50Ms=%s p95Ms=%s (known=%d/%d) "
                         + "avgPromptTokens=%s (known=%d/%d) avgCompletionTokens=%s (known=%d/%d) "
-                        + "avgCostUsd=%s costUsdPer1000=%s (unknown=%d/%d) csv=%s%n",
+                        + "avgCostUsd=%s (known=%d/%d) costUsdPer1000=%s csv=%s%n",
                 model, passed, results.size(), 100.0 * passed / results.size(),
-                percentile(latencies, 0.50), percentile(latencies, 0.95), averageTokens(prompts), prompts.size(),
+                latencies.isEmpty() ? "unknown" : Long.toString(percentile(latencies, 0.50)),
+                latencies.isEmpty() ? "unknown" : Long.toString(percentile(latencies, 0.95)),
+                latencies.size(), results.size(), averageTokens(prompts), prompts.size(),
                 results.size(), averageTokens(completions), completions.size(), results.size(),
-                averageCost, cost, unknownCosts, results.size(), file);
+                averageCost, costs.size(), results.size(), cost, file);
         results.stream().map(result -> result.question().category()).distinct().sorted().forEach(category -> {
             var group = results.stream().filter(result -> result.question().category().equals(category)).toList();
             long categoryPassed = group.stream().filter(result -> result.score().passed()).count();
@@ -291,7 +285,7 @@ public class EvalRunner implements ApplicationRunner {
         return sorted.get((int) Math.ceil(fraction * sorted.size()) - 1);
     }
 
-    private record Result(EvalQuestion question, String outcome, Score score, AnswerResponse answer,
-                          boolean toolCalled, long latencyMs, Integer prompt, Integer completion, Integer total,
-                          BigDecimal cost, String error) {}
+    record Result(EvalQuestion question, String outcome, Score score, AnswerResponse answer,
+                  boolean toolCalled, long latencyMs, Integer prompt, Integer completion, Integer total,
+                  BigDecimal cost, String error) {}
 }
