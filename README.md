@@ -17,7 +17,7 @@ Bedrock Converse to answer questions with retrieved context.
 | Ingestion | Spring AI Markdown document reader and token text splitter |
 | Safety | Amazon Bedrock Guardrails through `ApplyGuardrail` (AWS SDK for Java v2) |
 | Tool data | Apache Commons CSV, for the course catalog |
-| Evaluation | Bash, curl and jq scripts in `eval/` |
+| Evaluation | In-process Spring evaluation runner and guardrail script in `eval/` |
 
 ## Prerequisites
 
@@ -175,6 +175,53 @@ data.
 ![Comparison of guardrail results for prompt injection, sensitive information, and normal questions across Nova and Haiku](docs/images/guardrail-results.png)
 
 These are recorded observations, not a guarantee of protection.
+
+## Model evaluation
+
+After setting up and ingesting the corpus, run from the project root:
+
+```sh
+./mvnw spring-boot:run -Dspring-boot.run.profiles=eval
+```
+
+The `eval` profile runs `eval/questions.yaml` sequentially against the two
+models in `application-eval.yaml`, writes a timestamped CSV per model under
+`eval/results`, prints a summary, and exits. Configure the models or paths via
+`app.eval.models`, `app.eval.questions-file`, and `app.eval.output-dir`. The normal
+database, AWS and guardrail requirements still apply; both
+model profiles must be accessible. Evaluation invokes Bedrock and incurs charges.
+The evaluation profile runs without a web server. Tool-call detection uses a
+shared counter and assumes no other code invokes the catalog during a run.
+Before scoring, it sends the first question once to each model as a warm-up;
+warm-up failures are logged and warm-up requests incur Bedrock charges.
+Corpus ingestion is manual through `/admin/ingest`, not a startup task; the
+eval uses existing vectors and does not re-embed the corpus. Retrieval still
+embeds each question, including warm-ups, and incurs embedding charges.
+
+Run the evaluation two or three times before drawing conclusions: at
+temperature 0.2, answers and tool calls can vary. Runs started in the same
+minute require separate output directories to avoid filename collisions. If
+Bedrock throttles requests, the affected rows are recorded as errors; reduce
+the request rate or add a delay between questions before rerunning.
+
+Scores require listed `mustContain` facts, absence of `mustNotContain` facts, expected citation and actual catalog tool
+call where specified. Matching is case-insensitive and ignores commas and
+spaces between digits. Out-of-scope and invalid answers must signal that the
+answer is unknown, for example "don't know" or "not found"; unknown
+course answers must indicate the course is unknown and contain no numeric fee.
+These are heuristic checks, not semantic judgments. Blocked out-of-scope requests pass; other
+blocked requests and errors fail. The CSV includes failure reasons and leaves
+unknown costs empty; answers are truncated to 120 characters. CSVs may contain
+sensitive answer text. Output filenames use the model ID without periods or
+colons and a minute-resolution timestamp; an existing file is never overwritten.
+
+Latency covers the full request, including guardrails and retrieval; p50 and
+p95 use nearest-rank percentiles. Token usage comes from the chat response and
+includes tool-calling rounds. Prompt and completion averages use only requests
+with known token usage and report coverage. Average cost covers chat-model
+tokens only, excluding embeddings and guardrails; cost per 1,000 is that
+average multiplied by 1,000. Both are `unknown` if any request has unknown usage or pricing, including blocked or
+failed requests whose usage is unavailable.
 
 ## Admin operations and safety
 

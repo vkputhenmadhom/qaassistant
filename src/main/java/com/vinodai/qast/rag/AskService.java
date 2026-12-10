@@ -9,9 +9,17 @@ import com.vinodai.qast.exception.InvalidModelResponseException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.ChatClientRequest;
+import org.springframework.ai.chat.client.ChatClientResponse;
+import org.springframework.ai.chat.client.advisor.api.CallAdvisor;
+import org.springframework.ai.chat.client.advisor.api.CallAdvisorChain;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.metadata.EmptyUsage;
+import org.springframework.ai.chat.metadata.Usage;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.document.Document;
+import org.springframework.core.Ordered;
 import org.springframework.stereotype.Service;
 import software.amazon.awssdk.services.bedrockruntime.model.GuardrailContentSource;
 
@@ -31,14 +39,30 @@ public class AskService {
     }
 
     public AnswerResponse ask(String question) {
+        return askInternal(question, null).response();
+    }
+
+    public EvalAnswer askForEval(String question, String model) {
+        if (model == null || model.isBlank()) {
+            throw new IllegalArgumentException("Evaluation model must not be blank");
+        }
+        return askInternal(question, model);
+    }
+
+    public record EvalAnswer(AnswerResponse response, Usage usage) {}
+
+    private EvalAnswer askInternal(String question, String model) {
         var inputCheck = guardrailService.check(question, GuardrailContentSource.INPUT);
         if (inputCheck.intervened()) {
             throw new GuardrailBlockedException(inputCheck.outputText());
         }
-        var result = chatClient.prompt()
-                .user(question)
-                .call()
-                .responseEntity(ModelAnswer.class);
+        var request = chatClient.prompt().user(question);
+        EvalUsageAdvisor usageAdvisor = null;
+        if (model != null) {
+            usageAdvisor = new EvalUsageAdvisor();
+            request = request.options(ChatOptions.builder().model(model)).advisors(usageAdvisor);
+        }
+        var result = request.call().responseEntity(ModelAnswer.class);
         ModelAnswer answer = result.entity();
         ChatResponse response = result.response();
         if (answer == null || answer.answer() == null || response == null) {
@@ -58,7 +82,40 @@ public class AskService {
         } else {
             throw new IllegalStateException("Retrieved document metadata is not a list");
         }
-        return new AnswerResponse(outputCheck.outputText(), answer.confidence(), citations);
+        Usage usage = response.getMetadata().getUsage();
+        if (usageAdvisor != null && !usageAdvisor.complete()) {
+            usage = null;
+        }
+        return new EvalAnswer(new AnswerResponse(outputCheck.outputText(), answer.confidence(), citations), usage);
+    }
+
+    private static class EvalUsageAdvisor implements CallAdvisor {
+        private boolean seen;
+        private boolean missing;
+
+        @Override
+        public ChatClientResponse adviseCall(ChatClientRequest request, CallAdvisorChain chain) {
+            ChatClientResponse response = chain.nextCall(request);
+            seen = true;
+            Usage usage = response.chatResponse() == null ? null : response.chatResponse().getMetadata().getUsage();
+            missing |= usage == null || usage instanceof EmptyUsage || usage.getPromptTokens() == null
+                    || usage.getCompletionTokens() == null;
+            return response;
+        }
+
+        boolean complete() {
+            return seen && !missing;
+        }
+
+        @Override
+        public String getName() {
+            return "EvalUsageAdvisor";
+        }
+
+        @Override
+        public int getOrder() {
+            return Ordered.HIGHEST_PRECEDENCE + 400;
+        }
     }
 
     private static Optional<Citation> toCitation(Object item) {

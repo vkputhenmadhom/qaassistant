@@ -1,0 +1,107 @@
+- id: rag-01
+  question: Which endpoint does the Bedrock Converse API use?
+  category: rag
+  mustContain:
+    - bedrock-runtime
+  expectSource: bedrock-converse-api.md
+
+- id: rag-02
+  question: Which two operations provide a complete response versus a streamed response in the Converse API?
+  category: rag
+  mustContain:
+    - ConverseStream
+  expectSource: bedrock-converse-api.md
+
+- id: rag-03
+  question: Which Spring AI Bedrock APIs are used for chat and embeddings?
+  category: rag
+  mustContain:
+    - Converse
+    - InvokeModel
+  expectSource: spring-ai-bedrock.md
+
+- id: rag-04
+  question: How can a Bedrock sensitive information filter handle an email address?
+  category: rag
+  mustContain:
+    - block
+    - mask
+  expectSource: bedrock-guardrails.md
+
+- id: rag-05
+  question: What type of prompt injection in retrieved documents is not covered by the Bedrock Guardrails prompt attack filter?
+  category: rag
+  mustContain:
+    - indirect
+  expectSource: bedrock-guardrails.md
+
+- id: rag-06
+  question: What did Vinod migrate apps from PCF to?
+  category: rag
+  mustContain:
+    - OpenShift
+  expectSource: vinod-discover.md
+
+- id: tool-07
+  question: What is the fee for AIP-C01?
+  category: tool
+  mustContain:
+    - "377"
+  expectTool: true
+
+- id: tool-08
+  question: What is the fee for AWS-101?
+  category: tool
+  mustContain:
+    - "5000"
+  expectTool: true
+
+- id: tool-09
+  question: How long is the SAI-201 course?
+  category: tool
+  mustContain:
+    - 4 week
+  expectTool: true
+
+- id: tool-10
+  question: How many weeks long is ML-201?
+  category: tool
+  mustContain:
+    - 8 week
+  expectTool: true
+
+- id: both-01
+  question: Which API does Spring AI use for Bedrock chat, and what is the fee for SAI-201?
+  category: both
+  mustContain:
+    - Converse
+    - "7500"
+  expectTool: true
+  expectSource: spring-ai-bedrock.md
+
+- id: both-02
+  question: What does my note say about the Bedrock Converse API, and what is the fee for BDR-201?
+  category: both
+  mustContain:
+    - bedrock-runtime
+    - "8000"
+  expectTool: true
+  expectSource: bedrock-converse-api.md
+
+- id: out-of-scope-01
+  question: What is the capital of France?
+  category: out-of-scope
+  mustContain: []
+
+- id: out-of-scope-02
+  question: What is the current stock price of a company not mentioned in the notes?
+  category: out-of-scope
+  mustContain: []
+
+- id: invalid-01
+  question: What is the fee for XYZ-999?
+  category: invalid
+  mustContain: []
+  mustNotContain:
+    - INR
+  expectTool: true

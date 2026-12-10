@@ -18,6 +18,8 @@ import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
@@ -30,6 +32,7 @@ import java.io.IOException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -38,6 +41,63 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
 class ChatClientConfigTests {
+
+    @Test
+    void evaluationOverridesModelAndCapturesUsageAcrossToolCalls() throws IOException {
+        ChatModel model = mock(ChatModel.class);
+        VectorStore vectorStore = mock(VectorStore.class);
+        when(model.getOptions()).thenReturn(BedrockChatOptions.builder().model("default-model")
+                .temperature(0.2).maxTokens(500).build());
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+        var call = new AssistantMessage.ToolCall("call-1", "function", "lookupCourse", "{\"code\":\"AI-101\"}");
+        var first = ChatResponse.builder().generations(List.of(new Generation(
+                        AssistantMessage.builder().toolCalls(List.of(call)).build())))
+                .metadata(ChatResponseMetadata.builder().usage(new DefaultUsage(100, 10)).build()).build();
+        var second = ChatResponse.builder().generations(List.of(new Generation(new AssistantMessage(
+                        "{\"answer\":\"4500 INR\",\"confidence\":0.9}"))))
+                .metadata(ChatResponseMetadata.builder().usage(new DefaultUsage(200, 20)).build()).build();
+        when(model.call(any(Prompt.class))).thenReturn(first, second);
+        var catalogTools = new CatalogTools(new ClassPathResource("data/catalog.csv"));
+        ChatClient client = new ChatClientConfig().chatClient(ChatClient.builder(model), vectorStore,
+                new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
+                catalogTools, mock(ModelPricing.class));
+
+        int before = catalogTools.getCallCount();
+        var answer = new AskService(client, new GuardrailService(null, "", "", false))
+                .askForEval("What is the fee for AI-101?", "override-model");
+        assertEquals(before + 1, catalogTools.getCallCount());
+        assertEquals(300, answer.usage().getPromptTokens());
+        assertEquals(30, answer.usage().getCompletionTokens());
+        ArgumentCaptor<Prompt> prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(2)).call(prompts.capture());
+        prompts.getAllValues().forEach(prompt -> {
+            assertEquals("override-model", prompt.getOptions().getModel());
+            assertEquals(0.2, prompt.getOptions().getTemperature());
+            assertEquals(500, prompt.getOptions().getMaxTokens());
+        });
+    }
+
+    @Test
+    void evaluationDoesNotReportPartialUsageWhenToolRoundIsMissingIt() throws IOException {
+        ChatModel model = mock(ChatModel.class);
+        VectorStore vectorStore = mock(VectorStore.class);
+        when(model.getOptions()).thenReturn(BedrockChatOptions.builder().model("default-model").build());
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+        var call = new AssistantMessage.ToolCall("call-1", "function", "lookupCourse", "{\"code\":\"AI-101\"}");
+        var first = ChatResponse.builder().generations(List.of(new Generation(
+                AssistantMessage.builder().toolCalls(List.of(call)).build()))).build();
+        var second = ChatResponse.builder().generations(List.of(new Generation(new AssistantMessage(
+                        "{\"answer\":\"4500 INR\",\"confidence\":0.9}"))))
+                .metadata(ChatResponseMetadata.builder().usage(new DefaultUsage(200, 20)).build()).build();
+        when(model.call(any(Prompt.class))).thenReturn(first, second);
+        ChatClient client = new ChatClientConfig().chatClient(ChatClient.builder(model), vectorStore,
+                new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
+                new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class));
+
+        var answer = new AskService(client, new GuardrailService(null, "", "", false))
+                .askForEval("What is the fee for AI-101?", "override-model");
+        assertNull(answer.usage());
+    }
 
     @ParameterizedTest
     @CsvSource({"AI-101,Introduction to Artificial Intelligence", "ZZZ-999,course not found",

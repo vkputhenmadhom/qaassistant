@@ -1,0 +1,11 @@
+spring:
+  main:
+    web-application-type: none
+
+app:
+  eval:
+    models:
+      - in.anthropic.claude-haiku-4-5-20251001-v1:0
+      - apac.amazon.nova-lite-v1:0
+    questions-file: eval/questions.yaml
+    output-dir: eval/results

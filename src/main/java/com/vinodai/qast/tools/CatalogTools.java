@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 @Component
@@ -30,6 +31,7 @@ public class CatalogTools {
     private static final int MAX_LOG_INPUT_LENGTH = 100;
     private static final Pattern CODE_FORMAT = Pattern.compile("^[A-Z]{2,5}-(?:[0-9]{3}|[A-Z][0-9]{2})$");
     private final Map<String, Course> catalog;
+    private final AtomicInteger callCount = new AtomicInteger();
 
     public CatalogTools(@Value("classpath:data/catalog.csv") Resource resource) throws IOException {
         this.catalog = loadCatalog(resource);
@@ -41,6 +43,7 @@ public class CatalogTools {
     public CourseLookupResult lookupCourse(
             @ToolParam(description = "Course code with 2 to 5 letters, a hyphen, and 3 digits or a letter and "
                     + "2 digits, for example AI-101 or AIP-C01") String code) {
+        callCount.incrementAndGet();
         String normalized = code == null ? "" : code.trim().toUpperCase(Locale.ROOT);
         CourseLookupResult result;
         if (normalized.length() > MAX_CODE_LENGTH || !CODE_FORMAT.matcher(normalized).matches()) {
@@ -56,6 +59,10 @@ public class CatalogTools {
                 + (code.length() > MAX_LOG_INPUT_LENGTH ? "..." : "");
         log.info("Course lookup input=\"{}\" succeeded={}", loggedInput, result.error() == null);
         return result;
+    }
+
+    public int getCallCount() {
+        return callCount.get();
     }
 
     static Map<String, Course> loadCatalog(Resource resource) throws IOException {
