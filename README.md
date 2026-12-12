@@ -4,6 +4,39 @@ A Spring Boot question-answering API for Markdown notes. It embeds notes with
 Amazon Titan, stores vectors in PostgreSQL with pgvector, and uses Amazon
 Bedrock Converse to answer questions with retrieved context.
 
+## Architecture
+
+```mermaid
+flowchart TD
+    client([Client]) -->|POST /ask| ask[AskController / AskService]
+    ask --> gin[Guardrail INPUT<br/>ApplyGuardrail]
+    gin -->|blocked| e422([HTTP 422])
+    gin -->|passed| cc[ChatClient]
+
+    subgraph cc_chain [ChatClient advisor chain]
+        direction TB
+        ul[UsageLoggingAdvisor<br/>tokens, latency, cost] --> qa[QuestionAnswerAdvisor<br/>retrieval, once per request]
+        qa --> tl[Tool-calling loop]
+        tl -->|round trip| bedrock[Bedrock Converse<br/>Claude Haiku 4.5]
+        bedrock -->|tool_use| tool[lookupCourse<br/>catalog.csv]
+        tool --> tl
+    end
+
+    cc --> ul
+    qa -->|embed question| titan[Titan Embeddings V2]
+    qa -->|similarity search| pg[(PostgreSQL + pgvector)]
+    tl -->|final answer| gout[Guardrail OUTPUT<br/>ApplyGuardrail]
+    gout -->|blocked| e422
+    gout -->|passed or masked| resp([answer, confidence, citations])
+```
+
+Advisor order matters: `UsageLoggingAdvisor` (`HIGHEST_PRECEDENCE + 100`) wraps
+everything, so it logs one line per request with tokens summed across tool
+round trips. `QuestionAnswerAdvisor` (`+200`) runs outside Spring AI's
+tool-calling advisor (`+300`), so retrieval happens once per request rather
+than once per model round trip. Admin endpoints (`/admin/ingest`,
+`/admin/vectors`) load and reset the vector store.
+
 ## Tech stack
 
 | Area | Technology |
@@ -18,6 +51,7 @@ Bedrock Converse to answer questions with retrieved context.
 | Safety | Amazon Bedrock Guardrails through `ApplyGuardrail` (AWS SDK for Java v2) |
 | Tool data | Apache Commons CSV, for the course catalog |
 | Evaluation | In-process Spring evaluation runner and guardrail script in `eval/` |
+| Observability | Micrometer Observation, OpenTelemetry tracing via `spring-boot-starter-opentelemetry`, Jaeger, Actuator metrics |
 
 ## Prerequisites
 
@@ -26,7 +60,8 @@ Bedrock Converse to answer questions with retrieved context.
   Titan embedding model and Anthropic Claude Haiku inference profile. If
   guardrails are enabled, permission to apply the configured guardrail is also
   required. Bedrock requests can incur charges.
-- A free local port 5432 for PostgreSQL and port 8080 for the application.
+- Free local ports: 5432 for PostgreSQL, 8080 for the application, and 16686
+  and 4318 for Jaeger (UI and OTLP over HTTP).
 
 ## Setup and run
 
@@ -55,7 +90,7 @@ Bedrock Converse to answer questions with retrieved context.
    your AWS environment, or explicitly disable the checks for local
    development as described in [Bedrock guardrails](#bedrock-guardrails).
 
-3. From the project root, start the database, then the app:
+3. From the project root, start the database and Jaeger, then the app:
 
    ```sh
    docker compose up -d
@@ -167,8 +202,9 @@ the masked text. Logs record the source and policy names, not the checked text.
 Guardrail checks cover the question and model answer only: **retrieved
 documents, tool results, and citation quotes are not independently checked or
 masked**. Do not rely on this as complete PII protection. Advisor debug logging
-can expose prompts and responses; leave it disabled when handling sensitive
-data.
+and Spring AI observation content logging can expose prompts and responses;
+both are off by default (see [Observability](#observability)). Leave them
+disabled when handling sensitive data.
 
 ### Recorded guardrail observations
 
@@ -212,7 +248,9 @@ Findings:
   takes about 0.7–1.5 s (from the `UsageLoggingAdvisor` log), while the full
   request takes 1.7–2.4 s. The difference is the two `ApplyGuardrail` calls;
   for Nova they take longer than the model call. Guardrail and embedding
-  charges are not included in the costs above.
+  charges are not included in the costs above. Tracing later measured the two
+  checks directly at about 1.5 s on a tool question (see
+  [Observability](#observability)).
 - **Limits of this evaluation.** Keyword checks do not catch general-knowledge
   additions: Haiku expanded "PCF" to "Pivotal Cloud Foundry" in every run,
   although the note only says "PCF". A check copied from model wording failed
@@ -271,7 +309,93 @@ their coverage; they are `unknown` when no costs are known. Because blocked or
 failed requests can incur charges without reporting usage, these estimates may
 understate actual costs.
 
+## Observability
+
+`docker compose up -d` also starts Jaeger. Every request is traced
+(`management.tracing.sampling.probability: 1.0`) and exported over OTLP to
+`http://localhost:4318/v1/traces`; open the Jaeger UI at
+http://localhost:16686 and select service `qast`. Spring MVC, Spring Security
+and Spring AI create spans automatically. `GuardrailService` adds its own
+`qast.guardrail` observation with low-cardinality `source` (`INPUT`, `OUTPUT`)
+and `outcome` (`none`, `masked`, `blocked`, `error`) tags; the checked text is
+never attached. The `eval` profile disables trace export.
+
+### Recorded trace
+
+A warm `What is the fee for AIP-C01?` request on 12 Dec 2026 (the second request
+after startup):
+
+![Jaeger trace of one AIP-C01 request showing guardrail, retrieval, model and tool spans](docs/images/trace-aip-c01.png)
+
+| Span | Time | Share of 3.31 s |
+|---|---|---|
+| `guardrail INPUT` | 944 ms | 29% |
+| Retrieval (`question_answer`): Titan embedding 370 ms, pgvector about 19 ms | 389 ms | 12% |
+| Model round trip 1 (`finish_reasons: tool_use`) | 670 ms | 20% |
+| `execute_tool lookupCourse` | 4 ms | <1% |
+| Model round trip 2 (final answer) | 580 ms | 18% |
+| `guardrail OUTPUT` | 530 ms | 16% |
+
+Findings from tracing:
+
+- **The two guardrail checks take about 1.5 s, roughly 44% of the request**,
+  longer than both model calls together (1.25 s). They run sequentially as
+  separate `ApplyGuardrail` calls.
+- **Retrieval ran twice per tool question until the advisor order was fixed.**
+  With `QuestionAnswerAdvisor` at its default order 0, it sat inside the
+  tool-calling loop, and the trace showed two `question_answer` spans, each
+  with its own embedding call and pgvector query. Ordering it at
+  `HIGHEST_PRECEDENCE + 200` removed one embedding call and one database query
+  from every tool question (19 spans down to 16 before the guardrail spans were
+  added).
+- **Retrieval time is almost all embedding.** The pgvector query itself takes
+  about 20 ms; the Titan call takes the rest.
+- **The tool is not the cost of a tool question;** the second model round trip
+  is. Each round trip resends the full prompt (round trip 2 is round trip 1 plus
+  about 110 tokens).
+- **The first request after startup is about 1 s slower** while the AWS SDK
+  clients connect; one trace showed a 997 ms embedding and a 968 ms input check.
+- Chat spans carry `gen_ai.usage.*` token counts that match the
+  `UsageLoggingAdvisor` log (1,112 + 1,222 input tokens = 2,334), the
+  `finish_reasons`, and `gen_ai.response.id`, the Bedrock request ID for
+  correlating with AWS. `gen_ai.response.model` is `none` because Bedrock
+  Converse does not return the model; the application reads it from the
+  request options instead. Cache token counts are 0: prompt caching is not used.
+
+### Metrics
+
+`/actuator/metrics` requires the admin role (see
+[Admin operations and safety](#admin-operations-and-safety)). Useful metrics:
+
+| Metric | Source | What it measures |
+|---|---|---|
+| `qast.llm.cost` | `UsageLoggingAdvisor` | Chat-model cost in USD, by `model`; only requests with known cost |
+| `qast.guardrail` | `GuardrailService` | Guardrail check latency, by `source`, `outcome` and `error` |
+| `gen_ai.client.token.usage` | Spring AI | Tokens by model and token type |
+| `gen_ai.client.operation` | Spring AI | Model call latency |
+| `spring.ai.chat.client`, `spring.ai.advisor`, `spring.ai.tool` | Spring AI | Chat client, advisor and tool latency |
+| `bedrock.embedding`, `db.vector.client.operation` | Spring AI | Embedding and vector store latency |
+| `http.server.requests` | Spring MVC | Request latency and status codes |
+
+For example, after one AIP-C01 request `qast.llm.cost` reads 0.002844, matching
+the log line. OTLP metrics export is disabled because Jaeger accepts traces
+only; a Prometheus or OTLP metrics backend would be needed for dashboards and
+alerts.
+
+### Prompt and content logging
+
+Spring AI can attach prompts, completions, tool arguments and results, and
+vector store responses to observations. All of these are disabled in
+`application.yaml` because prompts can contain PII and the guardrail masks
+input only after it has been recorded. `application-local.yaml` turns them on
+for local debugging (`./mvnw spring-boot:run -Dspring-boot.run.profiles=local`);
+never use that profile with real user data.
+
 ## Admin operations and safety
+
+`/actuator/health` is public so load balancers and uptime probes can check
+the application without credentials; health details are hidden. Other
+`/actuator` endpoints require the admin role.
 
 Admin endpoints require HTTP Basic authentication using the configured admin
 credentials. Use HTTPS outside local development; Basic authentication alone
@@ -296,7 +420,7 @@ Deletion and insertion are not transactional.
 Run focused, mocked tests without calling Bedrock or deleting database rows:
 
 ```sh
-./mvnw -Dtest=BedrockRuntimeConfigTests,GuardrailServiceTests,CatalogToolsTests,AskServiceTests,AskControllerTests,AskErrorHandlingTests,ChatClientConfigTests,IngestionServiceTests,VectorResetServiceTests,ConfigurationTests,AiExceptionHandlerTests test
+./mvnw -Dtest=BedrockRuntimeConfigTests,GuardrailServiceTests,CatalogToolsTests,AskServiceTests,AskControllerTests,AskErrorHandlingTests,ChatClientConfigTests,IngestionServiceTests,VectorResetServiceTests,ConfigurationTests,AiExceptionHandlerTests,AdminSecurityTests,ModelPricingTests,UsageLoggingAdvisorTests,EvalRunnerTests test
 ```
 
 To run the full suite, start PostgreSQL and supply the datasource credentials
@@ -307,10 +431,9 @@ as described above:
 ```
 
 `QastApplicationTests` loads the application context and connects to the
-configured database. **Known test discrepancy:** `AdminSecurityTests` expects
-CSRF protection on admin mutations, while the current security configuration
-excludes `/admin/**`; that test fails until the configuration or test is
-updated.
+configured database. `AdminSecurityTests` pins the current behavior that admin
+mutations do not require a CSRF token, so re-enabling CSRF is a visible,
+deliberate change.
 
 An opt-in live test sends a synthetic question to Bedrock with an invalid model
 ID and checks that the AWS error maps to HTTP 502:
@@ -331,3 +454,35 @@ skips this live test.
 - Make per-file vector replacement transactional and handle deleted notes
   without requiring a full reset.
 - Persist database storage and select citation excerpts relevant to the answer.
+- Cut guardrail latency: run the input check in parallel with retrieval, or
+  attach the guardrail to the Converse call (`guardrailConfig`) instead of
+  separate `ApplyGuardrail` calls, trading some control over masking.
+- Enable Bedrock prompt caching for the system prompt and tool schema, which are
+  resent on every round trip (check the minimum cacheable size for the model).
+- Cache embeddings for repeated questions and warm up AWS clients at startup.
+- Lower trace sampling, send metrics to Prometheus or an OTLP backend with
+  alerts on cost per hour, guardrail block rate and p95 model latency, and move
+  from Jaeger v1 all-in-one to Jaeger v2 or a managed tracing service.
+- Make ingestion asynchronous and add an LLM-as-judge or groundedness check to
+  the evaluation.
+
+## Known limitations
+
+- **Guardrail coverage:** only the question and the answer are checked;
+  retrieved documents, tool results and citation quotes are not, so indirect
+  prompt injection through the corpus is not covered.
+- **Citations:** quotes are chunk prefixes, may repeat a source, and never cover
+  catalog (tool) answers.
+- **Evaluation:** 15 questions with keyword checks; general-knowledge additions
+  such as "Pivotal Cloud Foundry" are not caught, and checks can fail correct
+  answers that use different wording.
+- **Cost figures:** chat-model tokens only; guardrail and embedding charges are
+  excluded, and failed requests can incur charges without reported usage.
+- **Model support:** Nova Lite does not reliably call the catalog tool; the
+  prompt and evaluation are tuned for Claude Haiku 4.5.
+- **Ingestion and storage:** not transactional, deleted notes need a full reset,
+  and Compose has no persistent database volume.
+- **Admin security:** a single Basic-auth account with CSRF disabled for
+  `/admin/**`.
+- **Tracing:** 100% sampling and a local Jaeger all-in-one without persistent
+  storage, suitable for development only.

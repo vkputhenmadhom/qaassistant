@@ -3,6 +3,7 @@ package com.vinodai.qast.config;
 import com.vinodai.qast.observability.UsageLoggingAdvisor;
 import com.vinodai.qast.observability.ModelPricing;
 import com.vinodai.qast.tools.CatalogTools;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.prompt.PromptTemplate;
@@ -21,7 +22,7 @@ public class ChatClientConfig {
     ChatClient chatClient(ChatClient.Builder builder, VectorStore vectorStore,
                           @Value("${app.system-prompt-location}") Resource systemPrompt,
                           @Value("${app.rag-prompt-location}") Resource ragTemplate,
-                          CatalogTools catalogTools, ModelPricing modelPricing) {
+                          CatalogTools catalogTools, ModelPricing modelPricing, MeterRegistry meterRegistry) {
         var qaAdvisor = QuestionAnswerAdvisor.builder(vectorStore)
                 .searchRequest(SearchRequest.builder()
                         .topK(4)
@@ -32,7 +33,7 @@ public class ChatClientConfig {
                 .build();
         return builder.defaultSystem(systemPrompt)
                 .defaultTools(catalogTools)
-                .defaultAdvisors(qaAdvisor, new UsageLoggingAdvisor(modelPricing))
+                .defaultAdvisors(qaAdvisor, new UsageLoggingAdvisor(modelPricing, meterRegistry))
                 .build();
 
     }

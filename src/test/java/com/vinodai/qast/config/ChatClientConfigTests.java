@@ -8,6 +8,7 @@ import com.vinodai.qast.rag.AskService;
 import com.vinodai.qast.observability.ModelPricing;
 import com.vinodai.qast.tools.CatalogTools;
 import io.micrometer.observation.ObservationRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -29,6 +30,8 @@ import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.core.io.ClassPathResource;
 
 import java.util.List;
+import java.util.Optional;
+import java.math.BigDecimal;
 import java.io.IOException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,9 +62,13 @@ class ChatClientConfigTests {
                 .metadata(ChatResponseMetadata.builder().usage(new DefaultUsage(200, 20)).build()).build();
         when(model.call(any(Prompt.class))).thenReturn(first, second);
         var catalogTools = new CatalogTools(new ClassPathResource("data/catalog.csv"));
+        var pricing = mock(ModelPricing.class);
+        when(pricing.cost(org.mockito.ArgumentMatchers.eq("override-model"), any()))
+                .thenReturn(Optional.of(new BigDecimal("0.00123")));
+        var registry = new SimpleMeterRegistry();
         ChatClient client = new ChatClientConfig().chatClient(ChatClient.builder(model), vectorStore,
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
-                catalogTools, mock(ModelPricing.class));
+                catalogTools, pricing, registry);
 
         int before = catalogTools.getCallCount();
         var answer = new AskService(client, new GuardrailService(null, "", "", false, ObservationRegistry.NOOP))
@@ -69,6 +76,8 @@ class ChatClientConfigTests {
         assertEquals(before + 1, catalogTools.getCallCount());
         assertEquals(300, answer.usage().getPromptTokens());
         assertEquals(30, answer.usage().getCompletionTokens());
+        assertEquals(0.00123, registry.get("qast.llm.cost").tag("model", "override-model").counter().count(), 1e-12);
+        verify(pricing, times(1)).cost(org.mockito.ArgumentMatchers.eq("override-model"), any());
         ArgumentCaptor<Prompt> prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model, times(2)).call(prompts.capture());
         prompts.getAllValues().forEach(prompt -> {
@@ -93,7 +102,7 @@ class ChatClientConfigTests {
         when(model.call(any(Prompt.class))).thenReturn(first, second);
         ChatClient client = new ChatClientConfig().chatClient(ChatClient.builder(model), vectorStore,
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
-                new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class));
+                new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class), new SimpleMeterRegistry());
 
         var answer = new AskService(client, new GuardrailService(null, "", "", false, ObservationRegistry.NOOP))
                 .askForEval("What is the fee for AI-101?", "override-model");
@@ -117,7 +126,7 @@ class ChatClientConfigTests {
                         "{\"answer\":\"Catalog lookup complete\",\"confidence\":0.9}")))));
         ChatClient client = new ChatClientConfig().chatClient(ChatClient.builder(model), vectorStore,
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
-                new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class));
+                new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class), new SimpleMeterRegistry());
 
         var result = new AskService(client, new GuardrailService(null, "", "", false, ObservationRegistry.NOOP)).ask("What is course " + code + "?");
 
@@ -146,7 +155,7 @@ class ChatClientConfigTests {
                         "{\"answer\":\"Answer\",\"confidence\":0.8}")))));
         ChatClient client = new ChatClientConfig().chatClient(ChatClient.builder(model), vectorStore,
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
-                new CatalogTools(new ClassPathResource("data/catalog.csv")), modelPricing);
+                new CatalogTools(new ClassPathResource("data/catalog.csv")), modelPricing, new SimpleMeterRegistry());
 
         var result = new AskController(new AskService(client, new GuardrailService(null, "", "", false, ObservationRegistry.NOOP)))
                 .ask(new AskRequest("What is Bedrock?"));
@@ -179,7 +188,7 @@ class ChatClientConfigTests {
                         "{\"answer\":\"Bedrock and course details\",\"confidence\":0.9}")))));
         ChatClient client = new ChatClientConfig().chatClient(ChatClient.builder(model), vectorStore,
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
-                new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class));
+                new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class), new SimpleMeterRegistry());
 
         var result = new AskService(client, new GuardrailService(null, "", "", false, ObservationRegistry.NOOP))
                 .ask("What does my note say about Bedrock and what is the fee for BDR-201?");
@@ -207,7 +216,7 @@ class ChatClientConfigTests {
                 .thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("Answer")))));
         ChatClient client = new ChatClientConfig().chatClient(ChatClient.builder(model), vectorStore,
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
-                new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class));
+                new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class), new SimpleMeterRegistry());
 
         assertEquals("Answer", client.prompt().user("What is Bedrock?").call().content());
 

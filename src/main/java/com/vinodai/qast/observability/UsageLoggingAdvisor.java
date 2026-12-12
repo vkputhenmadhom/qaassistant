@@ -1,5 +1,7 @@
 package com.vinodai.qast.observability;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Counter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClientRequest;
@@ -16,8 +18,10 @@ import java.util.concurrent.TimeUnit;
 public class UsageLoggingAdvisor implements CallAdvisor {
     private static final Logger logger = LoggerFactory.getLogger(UsageLoggingAdvisor.class);
     private final ModelPricing modelPricing;
+    private final MeterRegistry meterRegistry;
 
-    public UsageLoggingAdvisor(ModelPricing modelPricing) {
+    public UsageLoggingAdvisor(ModelPricing modelPricing, MeterRegistry meterRegistry) {
+        this.meterRegistry = meterRegistry;
         this.modelPricing = modelPricing;
     }
 
@@ -39,7 +43,13 @@ public class UsageLoggingAdvisor implements CallAdvisor {
             ChatResponseMetadata metadata = response.chatResponse().getMetadata();
             Usage usage = metadata.getUsage();
             if (usage != null) {
-                String costUsd = modelPricing.cost(modelName, usage).map(BigDecimal::toPlainString).orElse("unknown");
+                var cost = modelPricing.cost(modelName, usage);
+                cost.ifPresent(value -> Counter.builder("qast.llm.cost")
+                        .baseUnit("usd")
+                        .tag("model", modelName)
+                        .register(meterRegistry)
+                        .increment(value.doubleValue()));
+                String costUsd = cost.map(BigDecimal::toPlainString).orElse("unknown");
                 logger.info("outcome=ok model={} promptTokens={} completionTokens={} totalTokens={} latencyMs={} costUsd={}",
                         modelName, usage.getPromptTokens(), usage.getCompletionTokens(),
                         usage.getTotalTokens(), latencyMs, costUsd);

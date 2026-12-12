@@ -1,5 +1,6 @@
 package com.vinodai.qast.observability;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.ai.chat.client.ChatClientRequest;
@@ -17,6 +18,7 @@ import java.math.BigDecimal;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -79,7 +81,8 @@ class UsageLoggingAdvisorTests {
 
     @Test
     void preservesOriginalException(CapturedOutput output) {
-        var advisor = advisor();
+        var registry = new SimpleMeterRegistry();
+        var advisor = advisor(registry);
         var request = request("model");
         var chain = mock(CallAdvisorChain.class);
         var failure = new IllegalStateException("failure");
@@ -88,9 +91,41 @@ class UsageLoggingAdvisorTests {
         assertSame(failure, assertThrows(IllegalStateException.class, () -> advisor.adviseCall(request, chain)));
         assertTrue(output.getOut().contains("outcome=error model=model latencyMs="));
         assertTrue(output.getOut().contains("error=IllegalStateException"));
+        assertTrue(registry.find("qast.llm.cost").counters().isEmpty());
+    }
+
+    @Test
+    void recordsKnownCostsByModelAndSkipsUnknownCosts() {
+        var registry = new SimpleMeterRegistry();
+        var pricing = new ModelPricing(new PricingProperties(Map.of(
+                "model", new ModelPrice(new BigDecimal("1.00"), new BigDecimal("5.00")),
+                "other", new ModelPrice(new BigDecimal("2.00"), new BigDecimal("5.00")))));
+        var advisor = new UsageLoggingAdvisor(pricing, registry);
+        Usage usage = mock(Usage.class);
+        when(usage.getPromptTokens()).thenReturn(100);
+        when(usage.getCompletionTokens()).thenReturn(21);
+
+        run(advisor, "model", usage);
+        run(advisor, "model", usage);
+        run(advisor, "other", usage);
+        run(advisor, "unknown", usage);
+        run(advisor, "model", null);
+        Usage incomplete = mock(Usage.class);
+        run(advisor, "model", incomplete);
+        run(advisor, null, usage);
+
+        var counter = registry.get("qast.llm.cost").tag("model", "model").counter();
+        assertEquals(0.00041000, counter.count(), 1e-12);
+        assertEquals("usd", counter.getId().getBaseUnit());
+        assertEquals(0.00030500, registry.get("qast.llm.cost").tag("model", "other").counter().count(), 1e-12);
+        assertEquals(2, registry.find("qast.llm.cost").counters().size());
     }
 
     private static void run(String model, Usage usage) {
+        run(advisor(), model, usage);
+    }
+
+    private static void run(UsageLoggingAdvisor advisor, String model, Usage usage) {
         var request = request(model);
         var metadata = mock(ChatResponseMetadata.class);
         when(metadata.getUsage()).thenReturn(usage);
@@ -100,7 +135,7 @@ class UsageLoggingAdvisorTests {
         when(response.chatResponse()).thenReturn(chatResponse);
         var chain = mock(CallAdvisorChain.class);
         when(chain.nextCall(request)).thenReturn(response);
-        assertSame(response, advisor().adviseCall(request, chain));
+        assertSame(response, advisor.adviseCall(request, chain));
     }
 
     private static ChatClientRequest request(String model) {
@@ -114,7 +149,11 @@ class UsageLoggingAdvisorTests {
     }
 
     private static UsageLoggingAdvisor advisor() {
+        return advisor(new SimpleMeterRegistry());
+    }
+
+    private static UsageLoggingAdvisor advisor(SimpleMeterRegistry registry) {
         return new UsageLoggingAdvisor(new ModelPricing(new PricingProperties(Map.of("model",
-                new ModelPrice(new BigDecimal("1.00"), new BigDecimal("5.00"))))));
+                new ModelPrice(new BigDecimal("1.00"), new BigDecimal("5.00"))))), registry);
     }
 }

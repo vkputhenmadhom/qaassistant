@@ -10,6 +10,7 @@ spring:
     username: ${QAST_DB_USERNAME}
     password: ${QAST_DB_PASSWORD}
 
+  # Spring AI observations may expose prompts, answers, and tool or retrieval content.
   ai:
     bedrock:
       aws:
@@ -26,6 +27,17 @@ spring:
           model: amazon.titan-embed-text-v2:0
           input-type: text
 
+    chat:
+      client:
+        observations:
+          log-completion: false
+          log-prompt: false
+
+    tools:
+      observations:
+        include-content: false
+
+
     model:
       embedding: bedrock-titan
 
@@ -35,6 +47,9 @@ spring:
         dimensions: 1024
         index-type: HNSW
         distance-type: COSINE_DISTANCE
+
+      observations:
+        log-query-response: false
 
 logging:
   level:
@@ -65,6 +80,17 @@ management:
     sampling:
       probability: 1.0
 
+  endpoint:
+    health:
+      show-details: never
+
+  endpoints:
+    web:
+      exposure:
+        include:
+          - health
+          - metrics
+
   otlp: #Jaeger accepts traces only
     metrics:
       export:
@@ -75,5 +101,3 @@ management:
       export:
         otlp:
           endpoint: http://localhost:4318/v1/traces
-
-

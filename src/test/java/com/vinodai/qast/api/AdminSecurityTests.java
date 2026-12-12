@@ -11,7 +11,10 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -29,7 +32,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @WebMvcTest(controllers = {IngestController.class, VectorAdminController.class},
         properties = {"QAST_ADMIN_USERNAME=test-admin", "QAST_ADMIN_PASSWORD=test-password"})
-@Import(AdminSecurityConfig.class)
+@Import({AdminSecurityConfig.class, AdminSecurityTests.TestEndpoints.class})
 class AdminSecurityTests {
 
     @Autowired
@@ -40,6 +43,19 @@ class AdminSecurityTests {
 
     @MockitoBean
     VectorResetService vectorResetService;
+
+    @Test
+    void actuatorHealthIsPublicOtherEndpointsRequireAdmin() throws Exception {
+        mvc.perform(get("/actuator/health")).andExpect(status().isOk());
+        mvc.perform(get("/actuator/health").with(user("reader").roles("USER"))).andExpect(status().isOk());
+        for (String path : List.of("/actuator", "/actuator/health/db", "/actuator/metrics/jvm.memory.used")) {
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+            mvc.perform(get(path).with(httpBasic("test-admin", "wrong"))).andExpect(status().isUnauthorized());
+            mvc.perform(get(path).with(user("reader").roles("USER"))).andExpect(status().isForbidden());
+            mvc.perform(get(path).with(httpBasic("test-admin", "test-password"))).andExpect(status().isOk());
+        }
+        mvc.perform(get("/actuatorish")).andExpect(status().isOk());
+    }
 
     @Test
     void deniesUnauthenticatedAndNonAdminRequests() throws Exception {
@@ -115,5 +131,14 @@ class AdminSecurityTests {
     }
 
     private record Token(Cookie cookie, String token) {
+    }
+
+    @RestController
+    static class TestEndpoints {
+        @GetMapping({"/actuator", "/actuator/health", "/actuator/health/db",
+                "/actuator/metrics/jvm.memory.used", "/actuatorish"})
+        String endpoint() {
+            return "ok";
+        }
     }
 }

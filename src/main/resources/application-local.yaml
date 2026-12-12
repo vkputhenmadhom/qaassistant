@@ -1,0 +1,16 @@
+spring:
+  ai:
+    # Spring AI can attach full prompts and answers to observations which could be PII leak
+    chat:
+      client:
+        observations:
+          log-completion: true
+          log-prompt: true
+
+    tools:
+      observations:
+        include-content: true
+
+    vectorstore:
+      observations:
+        log-query-response: true
