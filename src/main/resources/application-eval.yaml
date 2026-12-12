@@ -9,3 +9,10 @@ app:
       - apac.amazon.nova-lite-v1:0
     questions-file: eval/questions.yaml
     output-dir: eval/results
+
+management:
+  tracing:
+    export:
+      enabled: false
+
+

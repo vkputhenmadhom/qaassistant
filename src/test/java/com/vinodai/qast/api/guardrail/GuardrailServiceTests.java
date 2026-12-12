@@ -5,6 +5,9 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.vinodai.qast.exception.InvalidModelResponseException;
 import com.vinodai.qast.guardrail.GuardrailService;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationHandler;
+import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
@@ -18,27 +21,50 @@ import software.amazon.awssdk.services.bedrockruntime.model.GuardrailOutputConte
 import software.amazon.awssdk.core.exception.SdkClientException;
 
 import java.util.List;
+import java.util.ArrayList;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 class GuardrailServiceTests {
     private final BedrockRuntimeClient client = mock(BedrockRuntimeClient.class);
-    private final GuardrailService service = new GuardrailService(client, "guardrail-id", "1", true);
+    private final ObservationRegistry registry = ObservationRegistry.create();
+    private final List<Observation.Context> observations = new ArrayList<>();
+    private final GuardrailService service = new GuardrailService(client, "guardrail-id", "1", true, ObservationRegistry.NOOP);
+    private final GuardrailService observedService = new GuardrailService(client, "guardrail-id", "1", true, registry);
+
+    GuardrailServiceTests() {
+        registry.observationConfig().observationHandler(new ObservationHandler<Observation.Context>() {
+            @Override
+            public void onStop(Observation.Context context) {
+                observations.add(context);
+            }
+
+            @Override
+            public boolean supportsContext(Observation.Context context) {
+                return true;
+            }
+        });
+    }
 
     @Test
     void disabledDoesNotCallBedrockAndEnabledRequiresConfiguration() {
-        assertEquals("text", new GuardrailService(client, "", "", false)
+        assertEquals("text", new GuardrailService(client, "", "", false, registry)
                 .check("text", GuardrailContentSource.INPUT).outputText());
         verifyNoInteractions(client);
-        assertThrows(IllegalArgumentException.class, () -> new GuardrailService(client, "", "1", true));
+        assertTrue(observations.isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> new GuardrailService(client, "", "1", true, ObservationRegistry.NOOP));
     }
 
     @Test
     void passesTextSourceAndConfigurationToBedrock() {
         when(client.applyGuardrail(any(ApplyGuardrailRequest.class)))
-                .thenReturn(ApplyGuardrailResponse.builder().action(GuardrailAction.NONE).build());
-        var result = service.check("question", GuardrailContentSource.INPUT);
+                .thenAnswer(invocation -> {
+                    assertNotNull(registry.getCurrentObservation());
+                    assertEquals("qast.guardrail", registry.getCurrentObservation().getContext().getName());
+                    return ApplyGuardrailResponse.builder().action(GuardrailAction.NONE).build();
+                });
+        var result = observedService.check("question", GuardrailContentSource.INPUT);
         assertFalse(result.intervened());
         assertEquals("question", result.outputText());
         var request = ArgumentCaptor.forClass(ApplyGuardrailRequest.class);
@@ -47,6 +73,7 @@ class GuardrailServiceTests {
         assertEquals("1", request.getValue().guardrailVersion());
         assertEquals(GuardrailContentSource.INPUT, request.getValue().source());
         assertEquals("question", request.getValue().content().getFirst().text().text());
+        assertObservation(0, "INPUT", "none");
     }
 
     @Test
@@ -54,14 +81,17 @@ class GuardrailServiceTests {
         var assessment = GuardrailAssessment.builder().sensitiveInformationPolicy(policy -> policy
                 .piiEntities(pii -> pii.type("EMAIL").match("private@example.com").action("ANONYMIZED"))).build();
         when(client.applyGuardrail(any(ApplyGuardrailRequest.class))).thenReturn(intervention("masked", assessment));
-        var output = service.check("private@example.com", GuardrailContentSource.OUTPUT);
+        var output = observedService.check("private@example.com", GuardrailContentSource.OUTPUT);
         assertTrue(output.intervened());
         assertFalse(output.blocked());
         assertEquals("masked", output.outputText());
         assertEquals(java.util.List.of("sensitive information"), output.reasons());
-        var input = service.check("private@example.com", GuardrailContentSource.INPUT);
+        var input = observedService.check("private@example.com", GuardrailContentSource.INPUT);
         assertTrue(input.blocked());
         assertFalse(input.outputText().contains("private"));
+        verify(client, times(2)).applyGuardrail(any(ApplyGuardrailRequest.class));
+        assertObservation(0, "OUTPUT", "masked");
+        assertObservation(1, "INPUT", "blocked");
     }
 
     @Test
@@ -124,9 +154,22 @@ class GuardrailServiceTests {
 
     @Test
     void propagatesBedrockFailures() {
+        var failure = SdkClientException.builder().message("unavailable").build();
         when(client.applyGuardrail(any(ApplyGuardrailRequest.class)))
-                .thenThrow(SdkClientException.builder().message("unavailable").build());
-        assertThrows(SdkClientException.class, () -> service.check("text", GuardrailContentSource.INPUT));
+                .thenThrow(failure);
+        assertSame(failure, assertThrows(SdkClientException.class, () -> observedService.check("text", GuardrailContentSource.INPUT)));
+        verify(client).applyGuardrail(any(ApplyGuardrailRequest.class));
+        assertEquals(1, observations.size());
+        assertSame(failure, observations.getFirst().getError());
+        assertObservation(0, "INPUT", "error");
+    }
+
+    private void assertObservation(int index, String source, String outcome) {
+        var context = observations.get(index);
+        assertEquals("qast.guardrail", context.getName());
+        assertEquals("guardrail " + source, context.getContextualName());
+        assertEquals(source, context.getLowCardinalityKeyValue("source").getValue());
+        assertEquals(outcome, context.getLowCardinalityKeyValue("outcome").getValue());
     }
 
     private ApplyGuardrailResponse intervention(String output, GuardrailAssessment assessment) {

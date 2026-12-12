@@ -1,6 +1,8 @@
 package com.vinodai.qast.guardrail;
 
 import com.vinodai.qast.exception.InvalidModelResponseException;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,9 +23,12 @@ public class GuardrailService {
     private final String version;
     private final boolean enabled;
 
+    private final ObservationRegistry observationRegistry;
+
     public GuardrailService(BedrockRuntimeClient client, @Value("${app.guardrail.id:}") String id,
                             @Value("${app.guardrail.version:}") String version,
-                            @Value("${app.guardrail.enabled:false}") boolean enabled) {
+                            @Value("${app.guardrail.enabled:false}") boolean enabled,
+                            ObservationRegistry observationRegistry) {
         if (enabled && (id.isBlank() || version.isBlank())) {
             throw new IllegalArgumentException("Enabled guardrail requires an ID and version");
         }
@@ -31,6 +36,7 @@ public class GuardrailService {
         this.id = id;
         this.version = version;
         this.enabled = enabled;
+        this.observationRegistry = observationRegistry;
     }
 
     public GuardrailResponse check(String text, GuardrailContentSource source) {
@@ -40,6 +46,19 @@ public class GuardrailService {
         var request = ApplyGuardrailRequest.builder().guardrailIdentifier(id)
                 .guardrailVersion(version).source(source)
                 .content(content -> content.text(block -> block.text(text))).build();
+        var observation = Observation.createNotStarted("qast.guardrail", observationRegistry)
+                .lowCardinalityKeyValue("source", source.toString())
+                .lowCardinalityKeyValue("outcome", "error")
+                .contextualName("guardrail " + source);
+        return observation.observe(() -> {
+            var result = apply(request, source, text);
+            observation.lowCardinalityKeyValue("outcome",
+                    !result.intervened() ? "none" : result.blocked() ? "blocked" : "masked");
+            return result;
+        });
+    }
+
+    private GuardrailResponse apply(ApplyGuardrailRequest request, GuardrailContentSource source, String text) {
         var response = client.applyGuardrail(request);
         if (response.action() == GuardrailAction.NONE) {
             return new GuardrailResponse(false, false, text, List.of());

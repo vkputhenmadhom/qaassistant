@@ -8,3 +8,9 @@ services:
       POSTGRES_PASSWORD: ${QAST_DB_PASSWORD:?Set QAST_DB_PASSWORD in .env}
       POSTGRES_DB: qast
       SCHEMA_NAME: public
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0
+    ports:
+      - "16686:16686"
+      - "4318:4318"

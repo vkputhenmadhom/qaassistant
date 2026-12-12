@@ -58,3 +58,22 @@ app:
       "[apac.amazon.nova-lite-v1:0]":
         input-per-million: 0.071
         output-per-million: 0.284
+
+
+management:
+  tracing:
+    sampling:
+      probability: 1.0
+
+  otlp: #Jaeger accepts traces only
+    metrics:
+      export:
+        enabled: false
+
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: http://localhost:4318/v1/traces
+
+

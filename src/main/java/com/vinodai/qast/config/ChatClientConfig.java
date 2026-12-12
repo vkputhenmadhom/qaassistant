@@ -11,6 +11,7 @@ import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
 import org.springframework.core.io.Resource;
 
 @Configuration
@@ -27,6 +28,7 @@ public class ChatClientConfig {
                         .similarityThreshold(0.2)
                         .build())
                 .promptTemplate(new PromptTemplate(ragTemplate))
+                .order(Ordered.HIGHEST_PRECEDENCE + 200)
                 .build();
         return builder.defaultSystem(systemPrompt)
                 .defaultTools(catalogTools)

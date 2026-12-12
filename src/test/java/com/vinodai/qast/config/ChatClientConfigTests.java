@@ -7,6 +7,7 @@ import com.vinodai.qast.guardrail.GuardrailService;
 import com.vinodai.qast.rag.AskService;
 import com.vinodai.qast.observability.ModelPricing;
 import com.vinodai.qast.tools.CatalogTools;
+import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -63,7 +64,7 @@ class ChatClientConfigTests {
                 catalogTools, mock(ModelPricing.class));
 
         int before = catalogTools.getCallCount();
-        var answer = new AskService(client, new GuardrailService(null, "", "", false))
+        var answer = new AskService(client, new GuardrailService(null, "", "", false, ObservationRegistry.NOOP))
                 .askForEval("What is the fee for AI-101?", "override-model");
         assertEquals(before + 1, catalogTools.getCallCount());
         assertEquals(300, answer.usage().getPromptTokens());
@@ -94,7 +95,7 @@ class ChatClientConfigTests {
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
                 new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class));
 
-        var answer = new AskService(client, new GuardrailService(null, "", "", false))
+        var answer = new AskService(client, new GuardrailService(null, "", "", false, ObservationRegistry.NOOP))
                 .askForEval("What is the fee for AI-101?", "override-model");
         assertNull(answer.usage());
     }
@@ -118,7 +119,7 @@ class ChatClientConfigTests {
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
                 new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class));
 
-        var result = new AskService(client, new GuardrailService(null, "", "", false)).ask("What is course " + code + "?");
+        var result = new AskService(client, new GuardrailService(null, "", "", false, ObservationRegistry.NOOP)).ask("What is course " + code + "?");
 
         assertEquals("Catalog lookup complete", result.answer());
         assertEquals(List.of(), result.citations());
@@ -147,7 +148,7 @@ class ChatClientConfigTests {
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
                 new CatalogTools(new ClassPathResource("data/catalog.csv")), modelPricing);
 
-        var result = new AskController(new AskService(client, new GuardrailService(null, "", "", false)))
+        var result = new AskController(new AskService(client, new GuardrailService(null, "", "", false, ObservationRegistry.NOOP)))
                 .ask(new AskRequest("What is Bedrock?"));
 
         assertEquals("Answer", result.answer());
@@ -180,7 +181,7 @@ class ChatClientConfigTests {
                 new ClassPathResource("prompts/system.st"), new ClassPathResource("prompts/rag-template.st"),
                 new CatalogTools(new ClassPathResource("data/catalog.csv")), mock(ModelPricing.class));
 
-        var result = new AskService(client, new GuardrailService(null, "", "", false))
+        var result = new AskService(client, new GuardrailService(null, "", "", false, ObservationRegistry.NOOP))
                 .ask("What does my note say about Bedrock and what is the fee for BDR-201?");
 
         assertEquals(1, result.citations().size());

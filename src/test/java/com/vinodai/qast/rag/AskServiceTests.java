@@ -7,6 +7,7 @@ import com.vinodai.qast.guardrail.GuardrailResponse;
 import com.vinodai.qast.guardrail.GuardrailService;
 import com.vinodai.qast.exception.GuardrailBlockedException;
 import com.vinodai.qast.exception.InvalidModelResponseException;
+import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
@@ -135,6 +136,6 @@ class AskServiceTests {
         ChatClient client = mock(ChatClient.class, RETURNS_DEEP_STUBS);
         when(client.prompt().user("question").call().responseEntity(ModelAnswer.class))
                 .thenReturn(new ResponseEntity<>(response, answer));
-        return new AskService(client, new GuardrailService(null, "", "", false)).ask("question");
+        return new AskService(client, new GuardrailService(null, "", "", false, ObservationRegistry.NOOP)).ask("question");
     }
 }
