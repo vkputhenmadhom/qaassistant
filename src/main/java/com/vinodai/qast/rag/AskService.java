@@ -65,7 +65,7 @@ public class AskService {
         var result = request.call().responseEntity(ModelAnswer.class);
         ModelAnswer answer = result.entity();
         ChatResponse response = result.response();
-        if (answer == null || answer.answer() == null || response == null) {
+        if (answer == null || answer.answer() == null || answer.answer().isBlank() || response == null) {
             throw new InvalidModelResponseException("Model returned no structured answer");
         }
         var outputCheck = guardrailService.check(answer.answer(), GuardrailContentSource.OUTPUT);

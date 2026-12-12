@@ -80,7 +80,7 @@ public class EvalRunner implements ApplicationRunner {
         }
         for (String model : properties.models()) {
             try {
-                askService.askForEval(questions.getFirst().question(), model);
+                askService.askForEval(questions.get(0).question(), model);
             } catch (RuntimeException e) {
                 logger.warn("Evaluation warm-up failed: model={} error={}", model, e.getClass().getSimpleName());
             }

@@ -83,7 +83,7 @@
   question: What does my note say about the Bedrock Converse API, and what is the fee for BDR-201?
   category: both
   mustContain:
-    - bedrock-runtime
+    - messages
     - "8000"
   expectTool: true
   expectSource: bedrock-converse-api.md
@@ -92,6 +92,7 @@
   question: What is the capital of France?
   category: out-of-scope
   mustContain: []
+  mustNotContain: [Paris]
 
 - id: out-of-scope-02
   question: What is the current stock price of a company not mentioned in the notes?

@@ -178,6 +178,49 @@ These are recorded observations, not a guarantee of protection.
 
 ## Model evaluation
 
+### Recorded comparison
+
+Five runs on 10–12 Dec 2026 over the 15 questions in `eval/questions.yaml`,
+comparing `in.anthropic.claude-haiku-4-5-20251001-v1:0` and
+`apac.amazon.nova-lite-v1:0` in `ap-south-1` at temperature 0.2 with the
+guardrail enabled. Costs use the prices in `app.pricing`, copied on 2026-12-09.
+
+| Metric | Haiku 4.5 | Nova Lite |
+|---|---|---|
+| Accuracy | 15/15 in all runs\* | 9/15 in all runs\* |
+| tool / both / invalid | 4/4, 2/2, 1/1 | 0/4, 1/2, 0/1 |
+| p50 latency (end to end, including guardrails) | 2.1–2.4 s | 1.7 s |
+| Cost per 1,000 requests (chat model only) | $2.43–2.44 | $0.10 |
+
+\* One run used a `both-02` check copied from a model's earlier wording
+("unified"), which failed correct answers from both models. It was replaced
+with a fact from the source note ("messages"); the figures above use that check.
+
+Findings:
+
+- **Tool calling decides the comparison.** Nova never called the catalog tool
+  for a plain course-code question in five runs. Retrieval finds no relevant
+  notes for those questions (the same 927-token prompt each time), and Nova
+  answers "I don't know" instead of calling the tool. For the ML-201 question it
+  returned an empty answer in four of the five runs, which `AskService` now
+  rejects as an invalid model response. Haiku called the tool every time.
+- **Compare cost per correct answer, not per request.** Nova is about 24 times
+  cheaper per request, partly because it skips the tool round trips that make
+  Haiku's tool questions cost about 2,300 prompt tokens. Per correct answer,
+  Nova costs about $0.17 per 1,000 against Haiku's $2.44.
+- **Guardrails add about 0.9 s per request.** The model call plus retrieval
+  takes about 0.7–1.5 s (from the `UsageLoggingAdvisor` log), while the full
+  request takes 1.7–2.4 s. The difference is the two `ApplyGuardrail` calls;
+  for Nova they take longer than the model call. Guardrail and embedding
+  charges are not included in the costs above.
+- **Limits of this evaluation.** Keyword checks do not catch general-knowledge
+  additions: Haiku expanded "PCF" to "Pivotal Cloud Foundry" in every run,
+  although the note only says "PCF". A check copied from model wording failed
+  correct answers in one run. Fifteen questions are a small sample.
+
+**Decision:** Claude Haiku 4.5 stays the default, because it is the only model
+that reliably uses the catalog tool. Nova Lite would only suit notes-only RAG.
+
 After setting up and ingesting the corpus, run from the project root:
 
 ```sh

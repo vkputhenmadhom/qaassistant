@@ -8,6 +8,9 @@ import com.vinodai.qast.guardrail.GuardrailService;
 import com.vinodai.qast.exception.GuardrailBlockedException;
 import com.vinodai.qast.exception.InvalidModelResponseException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.ResponseEntity;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
@@ -22,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -71,6 +76,30 @@ class AskServiceTests {
     @Test
     void rejectsMissingStructuredAnswer() {
         assertThrows(InvalidModelResponseException.class, () -> ask(ChatResponse.builder().generations(List.of()).build(), null));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" ", "   ", "\t\n\r"})
+    void rejectsNullOrBlankAnswerTextBeforeOutputGuardrail(String text) {
+        ChatClient client = mock(ChatClient.class, RETURNS_DEEP_STUBS);
+        GuardrailService guardrail = mock(GuardrailService.class);
+        when(guardrail.check("question", GuardrailContentSource.INPUT))
+                .thenReturn(new GuardrailResponse(false, false, "question", List.of()));
+        when(client.prompt().user("question").call().responseEntity(ModelAnswer.class))
+                .thenReturn(new ResponseEntity<>(ChatResponse.builder().generations(List.of()).build(),
+                        new ModelAnswer(text, 0.8)));
+
+        assertEquals("Model returned no structured answer", assertThrows(InvalidModelResponseException.class,
+                () -> new AskService(client, guardrail).ask("question")).getMessage());
+        verify(guardrail).check("question", GuardrailContentSource.INPUT);
+        verifyNoMoreInteractions(guardrail);
+    }
+
+    @Test
+    void acceptsAnswerContainingNonWhitespace() {
+        var result = ask(ChatResponse.builder().generations(List.of()).build(), new ModelAnswer("  Answer  ", 0.8));
+        assertEquals("  Answer  ", result.answer());
     }
 
     @Test

@@ -57,13 +57,18 @@ class AdminSecurityTests {
         verifyNoInteractions(vectorResetService, ingestionService);
     }
 
+    // CSRF is deliberately disabled for /admin/** (see README); this pins that behavior so enabling it is a visible change.
     @Test
-    void requiresCsrfForAuthenticatedMutations() throws Exception {
+    void authenticatedMutationsDoNotRequireCsrfWhileAdminCsrfIsDisabled() throws Exception {
+        when(vectorResetService.reset()).thenReturn(0);
+        when(ingestionService.ingest()).thenReturn(new IngestResult(0, 0));
+
         mvc.perform(delete("/admin/vectors").with(httpBasic("test-admin", "test-password")))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isOk());
         mvc.perform(post("/admin/ingest").with(httpBasic("test-admin", "test-password")))
-                .andExpect(status().isForbidden());
-        verifyNoInteractions(vectorResetService, ingestionService);
+                .andExpect(status().isOk());
+        verify(vectorResetService).reset();
+        verify(ingestionService).ingest();
     }
 
     @Test
